@@ -43,7 +43,18 @@ fun Context.rr(color: Int, r: Int = 14) = GradientDrawable().apply { setColor(co
 fun Context.tv(t: String, size: Float = 15f, color: Int = C.ink, font: String = "sans-serif") =
     TextView(this).apply { text = t; textSize = size; setTextColor(color); typeface = Typeface.create(font, Typeface.NORMAL) }
 fun Context.toast(s: String) = Toast.makeText(this, s, Toast.LENGTH_SHORT).show()
-fun fmtMin(m: Long) = if (m >= 60) "${m / 60}h ${m % 60}m" else "${m}m"
+fun fmtMin(m: Long): String {
+    val parts = ArrayList<String>()
+    if (m / 1440 > 0) parts.add("${m / 1440}d")
+    if ((m % 1440) / 60 > 0) parts.add("${(m % 1440) / 60}h")
+    if (m % 60 > 0 || parts.isEmpty()) parts.add("${m % 60}m")
+    return parts.joinToString(" ")
+}
+fun fmtClock(sec: Long): String = when {
+    sec >= 86400 -> "${sec / 86400}d ${(sec % 86400) / 3600}h"
+    sec >= 3600 -> "%d:%02d:%02d".format(sec / 3600, (sec % 3600) / 60, sec % 60)
+    else -> "%02d:%02d".format(sec / 60, sec % 60)
+}
 fun fmtT(m: Int) = "%02d:%02d".format(m / 60, m % 60)
 
 @SuppressLint("ClickableViewAccessibility")

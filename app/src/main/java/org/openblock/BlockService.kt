@@ -1,12 +1,17 @@
 package org.openblock
 
 import android.accessibilityservice.AccessibilityService
+import android.content.BroadcastReceiver
+import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
+import android.os.Build
 import android.view.accessibility.AccessibilityEvent
 
 class BlockService : AccessibilityService() {
     private val store by lazy { Store(this) }
     private var lastBlock = 0L
+    private var lastFocus = 0L
     private var lastPkg = ""
 
     private val urlBars = listOf(
@@ -21,6 +26,21 @@ class BlockService : AccessibilityService() {
     )
     private val browserPkgs = urlBars.map { it.substringBefore(':') }.toSet()
 
+    /** After unlocking, show the focus screen while a session is running. */
+    private val unlock = object : BroadcastReceiver() {
+        override fun onReceive(c: Context, i: Intent) { store.settle(); if (store.lockedNow()) showFocus(null) }
+    }
+
+    override fun onServiceConnected() {
+        val f = IntentFilter(Intent.ACTION_USER_PRESENT)
+        if (Build.VERSION.SDK_INT >= 33) registerReceiver(unlock, f, Context.RECEIVER_NOT_EXPORTED) else registerReceiver(unlock, f)
+    }
+
+    override fun onDestroy() {
+        try { unregisterReceiver(unlock) } catch (e: Exception) { }
+        super.onDestroy()
+    }
+
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         val pkg = e.packageName?.toString() ?: return
         if (pkg == packageName || pkg.startsWith("com.android.systemui") || pkg.contains("inputmethod")) return
@@ -29,6 +49,9 @@ class BlockService : AccessibilityService() {
         store.settle()
         val entered = e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != lastPkg
         if (entered) lastPkg = pkg
+
+        // Home screen while a focus stretch runs: bring the focus screen forward.
+        if (entered && store.isHomePkg(pkg) && store.lockedNow()) { showFocus(null); return }
 
         store.blockReason(pkg, entered)?.let { block(it); return }
 
@@ -42,11 +65,21 @@ class BlockService : AccessibilityService() {
         }
     }
 
+    private fun showFocus(reason: String?) {
+        val now = System.currentTimeMillis()
+        if (now - lastFocus < 700) return
+        lastFocus = now
+        startActivity(Intent(this, HomeActivity::class.java)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+            .apply { if (reason != null) putExtra("reason", reason) })
+    }
+
     private fun block(reason: String) {
         val now = System.currentTimeMillis()
         if (now - lastBlock < 1000) return
         lastBlock = now
         store.addBlock()
+        if (store.lockedNow()) { showFocus(reason); return }
         performGlobalAction(GLOBAL_ACTION_HOME)
         startActivity(Intent(this, BlockActivity::class.java)
             .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("reason", reason))

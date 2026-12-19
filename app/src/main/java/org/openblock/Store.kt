@@ -164,6 +164,10 @@ class Store(private val ctx: Context) {
     fun chuteReady() = p.getString("chuteDay", "") != day()
     fun useChute() { endSession(); p.edit().putString("chuteDay", day()).apply() }
 
+    /** True during a focus stretch: edits are locked and only the parachute ends the session. */
+    fun lockedNow() = sessionActive() && phase().focus
+    fun isHomePkg(pkg: String) = pkg in homePkgs
+
     // ---- stats ----
     fun focusToday() = getI("focus_" + day())
     fun blocksToday() = getI("blocks_" + day())

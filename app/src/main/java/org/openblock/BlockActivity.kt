@@ -18,7 +18,7 @@ class BlockActivity : Activity() {
         if (st.sessionActive()) {
             val ph = st.phase(); val s = ph.leftMs / 1000
             root.addView(DialView(this).apply {
-                frac = ph.frac; big = "%02d:%02d".format(s / 60, s % 60); small = if (ph.focus) "focus" else "break"
+                frac = ph.frac; big = fmtClock(s); small = if (ph.focus) "focus" else "break"
             }, LinearLayout.LayoutParams(dp(190), dp(190)).apply { bottomMargin = dp(28) })
         }
         root.addView(tv(intent.getStringExtra("reason") ?: "Blocked right now", 30f, C.ink, "sans-serif-light"))

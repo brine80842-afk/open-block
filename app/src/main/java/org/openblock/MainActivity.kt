@@ -30,11 +30,15 @@ class MainActivity : Activity() {
     private var tab = 0
     private var editId: String? = null
     private var dial: DialView? = null
+    private var wasLocked = false
+    private var selD = 0
+    private var selH = 0
+    private var selM = 25
     private val h = Handler(Looper.getMainLooper())
     private val ticker = object : Runnable {
         override fun run() {
             st.settle()
-            if (!st.sessionActive()) { render(false); return }
+            if (!st.sessionActive() || st.lockedNow() != wasLocked) { render(false); return }
             updateDial(); h.postDelayed(this, 1000)
         }
     }
@@ -98,7 +102,7 @@ class MainActivity : Activity() {
         super.onCreate(b)
         st = Store(this); C.apply(st.dark); setupBars()
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; fitsSystemWindows = true }
-        scroll = ScrollView(this).apply { overScrollMode = View.OVER_SCROLL_NEVER }
+        scroll = ScrollView(this).apply { overScrollMode = View.OVER_SCROLL_NEVER; isFillViewport = true }
         content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(20), dp(24), dp(28)) }
         scroll.addView(content)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
@@ -116,14 +120,21 @@ class MainActivity : Activity() {
         h.removeCallbacks(ticker)
         val y = scroll.scrollY
         content.removeAllViews(); dial = null
-        when (tab) { 0 -> focusTab(); 1 -> if (editId == null) profilesTab() else editorTab(); 2 -> statsTab(); else -> settingsTab() }
+        wasLocked = st.lockedNow()
+        content.setPadding(dp(24), dp(20), dp(24), if (tab == 0 && !st.sessionActive()) 0 else dp(28))
+        when (tab) {
+            0 -> focusTab()
+            1 -> if (wasLocked) lockedTab("Profiles") else if (editId == null) profilesTab() else editorTab()
+            2 -> statsTab()
+            else -> if (wasLocked) lockedTab("Settings") else settingsTab()
+        }
         buildNav()
         scroll.post { scroll.scrollTo(0, if (keep) y else 0) }
         if (anim) {
             content.alpha = 0f; content.translationY = dp(12).toFloat()
             content.animate().alpha(1f).translationY(0f).setDuration(170).start()
         }
-        if (tab == 0 && st.sessionActive()) h.postDelayed(ticker, 1000)
+        if (st.sessionActive()) h.postDelayed(ticker, 1000)
     }
 
     private fun buildNav() {
@@ -144,7 +155,7 @@ class MainActivity : Activity() {
         if (st.sessionActive()) {
             val ph = st.phase(); val s = ph.leftMs / 1000
             d.frac = ph.frac
-            d.big = if (s >= 3600) "%d:%02d:%02d".format(s / 3600, (s % 3600) / 60, s % 60) else "%02d:%02d".format(s / 60, s % 60)
+            d.big = fmtClock(s)
             d.small = if (ph.focus) "focus" else "break"
         } else { d.frac = 0f; d.big = st.cur().minutes.toString(); d.small = "minutes" }
         d.invalidate()
@@ -157,70 +168,72 @@ class MainActivity : Activity() {
         add(b, 16)
     }
 
+    private fun lockedTab(title: String) {
+        add(tv(title, 28f, font = "sans-serif-medium"))
+        add(tv("Locked until your focus stretch ends. Only the parachute can end it early.", 14f, C.mute), 4)
+        add(chuteRow(st) { render(false) }, 20)
+    }
+
     private fun focusTab() {
-        val p = st.cur(); val active = st.sessionActive()
-        add(tv(if (active) "Locked in" else "Ready to focus?", 28f, font = "sans-serif-medium"))
-        add(tv(if (active) "Only a parachute ends this session early." else "Pick a profile and a length, then start.", 14f, C.mute), 4)
+        val p = st.cur()
+        if (st.sessionActive()) {
+            add(tv("Locked in", 28f, font = "sans-serif-medium"))
+            add(tv("Press Home any time. Your focus screen shows until the timer ends.", 14f, C.mute), 4)
+            val d = DialView(this).also { dial = it }
+            content.addView(d, LinearLayout.LayoutParams(dp(270), dp(270)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(20) })
+            updateDial()
+            add(pill("Open focus screen") { startActivity(Intent(this, HomeActivity::class.java)) }, 20)
+            add(chuteRow(st) { render(false) }, 14)
+            return
+        }
+        add(tv("Lock your phone", 28f, font = "sans-serif-medium"))
         if (!accOn()) banner("Blocking is off", "Turn on OpenBlock in Accessibility so it can close blocked apps.", "Turn on") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
-        if (!isHome() && !active) banner("Make it your home screen", "Set OpenBlock as the default home app to get the timer and safe-app slots.", "Set home app") {
-            startActivity(Intent(Settings.ACTION_HOME_SETTINGS))
+        val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+        val row = LinearLayout(this)
+        st.profiles().forEach { pr ->
+            val sel = pr.id == p.id
+            row.addView(tv(pr.name, 14f, if (sel) C.onAccent else C.ink, "sans-serif-medium").apply {
+                setPadding(dp(16), dp(10), dp(16), dp(10)); background = rr(if (sel) C.accent else C.raised, 20)
+                pressable(); setOnClickListener { st.active = pr.id; render(false) }
+            }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
         }
+        hs.addView(row); add(hs, 14)
 
-        if (!active) {
-            val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
-            val row = LinearLayout(this)
-            st.profiles().forEach { pr ->
-                val sel = pr.id == p.id
-                row.addView(tv(pr.name, 14f, if (sel) C.onAccent else C.ink, "sans-serif-medium").apply {
-                    setPadding(dp(16), dp(10), dp(16), dp(10)); background = rr(if (sel) C.accent else C.raised, 20)
-                    pressable(); setOnClickListener { st.active = pr.id; render(false) }
-                }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+        val m = p.minutes.coerceIn(1, 21600)
+        selD = m / 1440; selH = (m % 1440) / 60; selM = m % 60
+        val size = minOf(resources.displayMetrics.widthPixels - dp(64), dp(280))
+        val cd = ConcentricDial(this).also { it.hours = selH; it.minutes = selM; it.days = selD; it.locked = selD >= 15 }
+        content.addView(cd, LinearLayout.LayoutParams(size, size).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
+
+        val start = pill("") { }
+        val wheel = DayWheelView(this)
+        fun sync() {
+            if (selD >= 15) { selH = 0; selM = 0 }
+            cd.hours = selH; cd.minutes = selM; cd.days = selD; cd.locked = selD >= 15; cd.invalidate()
+            val t = selD * 1440 + selH * 60 + selM
+            p.minutes = maxOf(1, t); st.save(p)
+            start.text = if (t == 0) "Pick a time" else "Lock for ${fmtMin(t.toLong())}"
+            start.alpha = if (t == 0) 0.4f else 1f
+        }
+        cd.onChange = { selH = cd.hours; selM = cd.minutes; sync() }
+        wheel.days = selD
+        wheel.onChange = { selD = wheel.days; sync() }
+        start.setOnClickListener {
+            val t = selD * 1440 + selH * 60 + selM
+            when {
+                t == 0 -> toast("Pick at least 1 minute")
+                !accOn() -> toast("Turn on Accessibility first")
+                else -> { st.startSession(p); startActivity(Intent(this, HomeActivity::class.java)); render(false) }
             }
-            hs.addView(row); add(hs, 16)
         }
+        sync()
+        add(start, 16)
+        if (p.cycleFocus > 0) add(tv("Study cycles: ${p.cycleFocus} min focus, ${p.cycleBreak} min break", 13f, C.mute).apply { gravity = Gravity.CENTER }, 8)
 
-        val d = DialView(this).also { dial = it }
-        content.addView(d, LinearLayout.LayoutParams(dp(270), dp(270)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(20) })
-        updateDial()
-
-        if (!active) {
-            val row = LinearLayout(this)
-            listOf(15, 25, 45, 60, 90).forEach { m ->
-                val sel = m == p.minutes
-                row.addView(tv("$m", 16f, if (sel) C.onAccent else C.ink, "sans-serif-medium").apply {
-                    gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12)); background = rr(if (sel) C.accent else C.raised, 22)
-                    pressable(); setOnClickListener { p.minutes = m; st.save(p); render(false) }
-                }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
-            }
-            row.addView(tv("Any", 16f, C.accent, "sans-serif-medium").apply {
-                gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12)); background = rr(C.accentSoft, 22)
-                pressable(); setOnClickListener { askMinutes(p) }
-            }, LinearLayout.LayoutParams(0, -2, 1f))
-            add(row, 20)
-            if (p.cycleFocus > 0) add(tv("Study cycles: ${p.cycleFocus} min focus, ${p.cycleBreak} min break", 13f, C.mute), 10)
-            add(pill("Start ${fmtMin(p.minutes.toLong())} session") {
-                if (!accOn()) toast("Turn on Accessibility first") else { st.startSession(p); render(false) }
-            }, 18)
-        } else {
-            add(chuteRow(st) { render(false) }, 24)
-        }
-        val tail = tv("${p.name}: ${if (p.lockAll) "only safe apps work" else "${p.apps.size} apps blocked"}. Edit profile", 13f, C.accent)
-        tail.setOnClickListener { tab = 1; editId = p.id; render() }
-        add(tail, 20)
-    }
-
-    private fun askMinutes(p: Profile) {
-        val et = EditText(this).apply {
-            inputType = InputType.TYPE_CLASS_NUMBER; setText(p.minutes.toString()); setSelectAllOnFocus(true)
-            setTextColor(C.ink); textSize = 24f; typeface = Typeface.create("monospace", Typeface.NORMAL)
-        }
-        val box = FrameLayout(this).apply { setPadding(dp(24), dp(8), dp(24), 0); addView(et) }
-        dlg().setTitle("Focus time").setMessage("Any amount, in minutes. 90 is 1h 30m.").setView(box)
-            .setPositiveButton("Set") { _, _ ->
-                p.minutes = (et.text.toString().toIntOrNull() ?: p.minutes).coerceIn(1, 1440); st.save(p); render(false)
-            }.setNegativeButton("Cancel", null).show()
+        content.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
+        content.addView(wheel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); marginStart = -dp(24); marginEnd = -dp(24) })
     }
 
     // ---------- Profiles ----------
@@ -413,9 +426,8 @@ class MainActivity : Activity() {
         segmented(listOf("Black", "Light"), if (st.dark) 0 else 1, 12) { st.dark = it == 0; recreate() }
 
         divider()
-        heading("Home screen", 20)
-        add(tv(if (isHome()) "OpenBlock is your home screen." else "Set OpenBlock as your home app to get the timer and safe-app slots on your home screen.", 13f, C.mute), 4)
-        if (!isHome()) add(pill("Set home app", false) { startActivity(Intent(Settings.ACTION_HOME_SETTINGS)) }, 12)
+        heading("Focus screen", 20)
+        add(tv("While a session runs, OpenBlock's focus screen shows when you unlock your phone or press Home. When the timer ends, your phone goes back to normal. No default home app needed.", 13f, C.mute), 4)
 
         divider()
         heading("Parachute", 20)

@@ -103,6 +103,7 @@ class AppPickerActivity : Activity() {
         st = Store(this); C.apply(st.dark); setupBars()
         mode = intent.getStringExtra("mode") ?: "apps"
         slot = intent.getIntExtra("slot", 0)
+        if (mode != "drawer" && st.lockedNow()) { toast("Locked during your session"); finish(); return }
         profile = st.profiles().find { it.id == intent.getStringExtra("profile") }
         initial = profile?.apps ?: emptySet()
 

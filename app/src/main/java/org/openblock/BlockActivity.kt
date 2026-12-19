@@ -2,46 +2,29 @@ package org.openblock
 
 import android.app.Activity
 import android.content.Intent
-import android.graphics.Color
 import android.graphics.Typeface
-import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.view.Gravity
 import android.widget.LinearLayout
-import android.widget.TextView
 
 class BlockActivity : Activity() {
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
-        window.statusBarColor = C.ink; window.navigationBarColor = C.ink
-        val st = Store(this); st.settle()
-        val d = resources.displayMetrics.density
+        val st = Store(this); C.apply(st.dark); setupBars(); st.settle()
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_VERTICAL
-            setBackgroundColor(C.ink); setPadding((32 * d).toInt(), 0, (32 * d).toInt(), 0)
+            setPadding(dp(32), 0, dp(32), 0)
         }
         if (st.sessionActive()) {
-            val left = (st.sessionEnd - System.currentTimeMillis()) / 60_000 + 1
+            val ph = st.phase(); val s = ph.leftMs / 1000
             root.addView(DialView(this).apply {
-                dark = true; big = left.toString(); small = "min left"
-                frac = 1f - (st.sessionEnd - System.currentTimeMillis()).toFloat() / (st.sessionEnd - st.sessionStart)
-            }, LinearLayout.LayoutParams((180 * d).toInt(), (180 * d).toInt()).apply { bottomMargin = (28 * d).toInt() })
+                frac = ph.frac; big = "%02d:%02d".format(s / 60, s % 60); small = if (ph.focus) "focus" else "break"
+            }, LinearLayout.LayoutParams(dp(190), dp(190)).apply { bottomMargin = dp(28) })
         }
-        root.addView(TextView(this).apply {
-            text = intent.getStringExtra("reason") ?: "Blocked right now"
-            textSize = 30f; setTextColor(Color.WHITE); typeface = Typeface.create("sans-serif-light", Typeface.NORMAL)
-        })
-        root.addView(TextView(this).apply {
-            text = "This is on your blocklist. Come back when the block ends."
-            textSize = 15f; setTextColor(0xAAFFFFFF.toInt()); setPadding(0, (10 * d).toInt(), 0, (32 * d).toInt())
-        })
-        root.addView(TextView(this).apply {
-            text = "Back to home"; textSize = 16f; setTextColor(C.ink); gravity = Gravity.CENTER
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setPadding(0, (16 * d).toInt(), 0, (16 * d).toInt())
-            background = GradientDrawable().apply { setColor(0xFF5FD4C8.toInt()); cornerRadius = 28 * d }
-            setOnClickListener { goHome() }
-        })
+        root.addView(tv(intent.getStringExtra("reason") ?: "Blocked right now", 30f, C.ink, "sans-serif-light"))
+        root.addView(tv("This is blocked for now. Come back when the block ends.", 15f, C.mute).apply { setPadding(0, dp(10), 0, dp(32)) })
+        root.addView(pill("Back to home") { goHome() })
+        if (st.sessionActive()) root.addView(chuteRow(st) { goHome() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(14) })
         setContentView(root)
     }
 

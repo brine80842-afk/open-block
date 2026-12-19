@@ -5,7 +5,7 @@ import android.content.Intent
 import android.view.accessibility.AccessibilityEvent
 
 class BlockService : AccessibilityService() {
-    private lateinit var store: Store
+    private val store by lazy { Store(this) }
     private var lastBlock = 0L
     private var lastPkg = ""
 
@@ -19,40 +19,25 @@ class BlockService : AccessibilityService() {
         "com.opera.browser:id/url_field",
         "com.duckduckgo.mobile.android:id/omnibarTextInput"
     )
-
-    override fun onServiceConnected() { store = Store(this) }
+    private val browserPkgs = urlBars.map { it.substringBefore(':') }.toSet()
 
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
-        if (!::store.isInitialized) store = Store(this)
         val pkg = e.packageName?.toString() ?: return
         if (pkg == packageName || pkg.startsWith("com.android.systemui") || pkg.contains("inputmethod")) return
+        val isBrowser = pkg in browserPkgs
+        if (e.eventType == AccessibilityEvent.TYPE_WINDOW_CONTENT_CHANGED && !isBrowser) return
         store.settle()
         val entered = e.eventType == AccessibilityEvent.TYPE_WINDOW_STATE_CHANGED && pkg != lastPkg
         if (entered) lastPkg = pkg
 
-        if (store.strict && store.sessionActive() && pkg == "com.android.settings") {
-            block("Strict mode is on"); return
-        }
+        store.blockReason(pkg, entered)?.let { block(it); return }
 
-        if (pkg in store.apps) {
-            var reason: String? = when {
-                store.sessionActive() -> "Focus session"
-                store.scheduleActive() -> "Scheduled block"
-                store.limitExceeded(pkg) -> "Daily time limit reached"
-                else -> null
-            }
-            if (reason == null && entered && store.launchLimit > 0 && store.bumpLaunch(pkg) > store.launchLimit)
-                reason = "Daily open limit reached"
-            if (reason != null) { block(reason); return }
-        }
-
-        val bad = store.sites + store.keywords
-        if (bad.isNotEmpty() && store.blockingNow() && urlBars.any { it.substringBefore(':') == pkg }) {
+        if (isBrowser && store.activeProfiles().isNotEmpty()) {
             val root = rootInActiveWindow ?: return
             for (id in urlBars) {
                 val url = root.findAccessibilityNodeInfosByViewId(id)
                     ?.firstOrNull()?.text?.toString()?.lowercase() ?: continue
-                if (bad.any { url.contains(it) }) { block("Blocked website"); return }
+                if (store.webBlocked(url)) { block("Blocked website"); return }
             }
         }
     }

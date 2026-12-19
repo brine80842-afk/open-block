@@ -15,7 +15,7 @@ data class Profile(
     val id: String, var name: String, var kind: String,
     var apps: Set<String> = emptySet(), var sites: Set<String> = emptySet(), var keywords: Set<String> = emptySet(),
     /** true = during a block only safe apps work; false = only the listed apps are blocked */
-    var lockAll: Boolean = false,
+    var lockAll: Boolean = true,
     var schedOn: Boolean = false, var schedStart: Int = 540, var schedEnd: Int = 1020,
     var schedDays: Set<String> = setOf("2", "3", "4", "5", "6"),
     var limitMin: Int = 0, var launchLimit: Int = 0,
@@ -38,7 +38,7 @@ data class Profile(
         fun fromJson(o: JSONObject) = Profile(
             o.getString("id"), o.getString("name"), o.optString("kind", "custom"),
             o.strs("apps", emptySet()), o.strs("sites", emptySet()), o.strs("keywords", emptySet()),
-            o.optBoolean("lockAll"), o.optBoolean("schedOn"), o.optInt("schedStart", 540), o.optInt("schedEnd", 1020),
+            o.optBoolean("lockAll", true), o.optBoolean("schedOn"), o.optInt("schedStart", 540), o.optInt("schedEnd", 1020),
             o.strs("schedDays", setOf("2", "3", "4", "5", "6")), o.optInt("limitMin"), o.optInt("launchLimit"),
             o.optInt("minutes", 60), o.optInt("cycleFocus"), o.optInt("cycleBreak"), o.optBoolean("mute", true)
         )
@@ -72,7 +72,7 @@ class Store(private val ctx: Context) {
     // ---- profiles ----
     private fun defaults() = listOf(
         Profile("focus", "Deep focus", "focus", lockAll = true, minutes = 60),
-        Profile("study", "Study", "study", apps = Profile.SOCIAL,
+        Profile("study", "Study", "study", lockAll = true, apps = Profile.SOCIAL,
             sites = setOf("youtube.com", "reddit.com", "instagram.com", "tiktok.com", "x.com"),
             minutes = 120, cycleFocus = 25, cycleBreak = 5),
         Profile("sleep", "Sleep", "sleep", lockAll = true, schedStart = 22 * 60, schedEnd = 7 * 60,
@@ -99,16 +99,30 @@ class Store(private val ctx: Context) {
         return List(slotCount) { if (it < a.length()) a.optString(it, "") else "" }
     }
     fun setSlot(i: Int, pkg: String) {
+        if (pkg.isNotEmpty() && isStrictPkg(pkg)) return
         val l = slots().toMutableList(); l[i] = pkg
         p.edit().putString("slots", JSONArray(l).toString()).apply()
     }
-    fun addSlot() { if (slotCount < 20) slotCount += 1 }
+    fun addSlot() { if (slotCount < 30) slotCount += 1 }
     fun removeSlot(i: Int) {
         if (slotCount <= 5) return
         val l = slots().toMutableList(); l.removeAt(i)
         p.edit().putString("slots", JSONArray(l).toString()).putInt("slotCount", l.size).apply()
     }
-    fun safe(): Set<String> = slots().filter { it.isNotEmpty() }.toSet()
+    fun safe(): Set<String> = slots().filter { it.isNotEmpty() && !isStrictPkg(it) }.toSet()
+
+    fun toggleSafeApp(pkg: String, allow: Boolean) {
+        if (isStrictPkg(pkg)) return
+        val cur = slots().filter { it.isNotEmpty() && !isStrictPkg(it) }.toMutableList()
+        if (allow) {
+            if (pkg !in cur && cur.size < 30) cur.add(pkg)
+        } else {
+            cur.removeAll { it == pkg }
+        }
+        val newCount = maxOf(5, cur.size)
+        val padded = List(newCount) { if (it < cur.size) cur[it] else "" }
+        p.edit().putString("slots", JSONArray(padded).toString()).putInt("slotCount", newCount).apply()
+    }
 
     // ---- session + parachute ----
     var sessionProfile: String
@@ -139,12 +153,13 @@ class Store(private val ctx: Context) {
         val now = System.currentTimeMillis()
         sessionProfile = pr.id; sessionStart = now; sessionEnd = now + pr.minutes * 60_000L
         cf = pr.cycleFocus; cb = pr.cycleBreak
+        BlockService.onSessionChanged()
     }
     fun sessionActive() = System.currentTimeMillis() < sessionEnd
     fun phase(): Phase {
         val now = System.currentTimeMillis()
-        val total = sessionEnd - sessionStart
-        val left = sessionEnd - now
+        val total = maxOf(1L, sessionEnd - sessionStart)
+        val left = maxOf(0L, sessionEnd - now)
         if (cf <= 0 || cb <= 0) return Phase(true, left, 1f - left.toFloat() / total)
         val f = cf * 60_000L; val b = cb * 60_000L
         val pos = (now - sessionStart) % (f + b)
@@ -157,12 +172,16 @@ class Store(private val ctx: Context) {
         if (cf > 0 && cb > 0) ran = ran * cf / (cf + cb)
         putI("focus_" + day(), getI("focus_" + day()) + ran.toInt())
         sessionStart = 0; sessionEnd = 0
+        BlockService.onSessionChanged()
     }
     fun settle() { if (sessionEnd != 0L && System.currentTimeMillis() >= sessionEnd) endSession() }
 
     /** One parachute per day. Unused ones never carry over, so they can't stack. */
     fun chuteReady() = p.getString("chuteDay", "") != day()
-    fun useChute() { endSession(); p.edit().putString("chuteDay", day()).apply() }
+    fun useChute() {
+        p.edit().putString("chuteDay", day()).apply()
+        endSession()
+    }
 
     /** True during a focus stretch: edits are locked and only the parachute ends the session. */
     fun lockedNow() = sessionActive() && phase().focus
@@ -206,14 +225,39 @@ class Store(private val ctx: Context) {
     private val dialer by lazy {
         try { ctx.getSystemService(TelecomManager::class.java)?.defaultDialerPackage } catch (e: Exception) { null }
     }
-    private val essentialPrefix = listOf("com.android.systemui", "com.android.phone", "com.android.server.telecom",
-        "com.android.incallui", "com.android.dialer", "com.google.android.dialer", "com.samsung.android.dialer",
-        "com.android.emergency", "com.google.android.permissioncontroller", "com.android.permissioncontroller")
-    private val lockedInStrict = setOf("com.android.settings", "com.google.android.packageinstaller", "com.android.packageinstaller")
+    private val essentialPrefix = listOf(
+        "com.android.systemui", "com.android.phone", "com.android.server.telecom",
+        "com.android.incallui", "com.android.dialer", "com.google.android.dialer",
+        "com.samsung.android.dialer", "com.android.emergency",
+        "com.google.android.permissioncontroller", "com.android.permissioncontroller"
+    )
+    private val lockedInStrict = setOf(
+        "com.android.settings",
+        "com.samsung.android.settings",
+        "com.android.packageinstaller",
+        "com.google.android.packageinstaller",
+        "com.samsung.android.packageinstaller",
+        "com.miui.packageinstaller",
+        "com.oplus.appdetail",
+        "com.coloros.safecenter",
+        "com.miui.securitycenter",
+        "com.huawei.systemmanager"
+    )
+
+    fun isStrictPkg(pkg: String) = pkg in lockedInStrict
 
     /** Apps that must always work: phone, system UI, keyboards, home screens and OpenBlock itself. */
     fun essential(pkg: String) = pkg == ctx.packageName || pkg == "android" || pkg.contains("inputmethod") ||
         pkg in homePkgs || pkg == dialer || essentialPrefix.any { pkg.startsWith(it) }
+
+    /** Allowed to stay on screen during a locked session (safe apps + calls/keyboards + OpenBlock). */
+    fun allowedWhileLocked(pkg: String): Boolean {
+        if (pkg == ctx.packageName) return true
+        if (strict && isStrictPkg(pkg)) return false
+        if (pkg in homePkgs) return false
+        if (essential(pkg)) return true
+        return pkg in safe()
+    }
 
     private fun limitExceeded(pkg: String, mins: Int): Boolean {
         val usm = ctx.getSystemService(UsageStatsManager::class.java) ?: return false
@@ -226,8 +270,8 @@ class Store(private val ctx: Context) {
 
     /** Why this app is blocked right now, or null if it can be used. [entered] counts a new open. */
     fun blockReason(pkg: String, entered: Boolean): String? {
+        if (strict && sessionActive() && isStrictPkg(pkg)) return "Locked during your session"
         if (essential(pkg)) return null
-        if (strict && sessionActive() && pkg in lockedInStrict) return "Locked during your session"
         for (pr in activeProfiles()) {
             if (pr.lockAll) { if (pkg !in safe()) return pr.name } else if (pkg in pr.apps) return pr.name
         }

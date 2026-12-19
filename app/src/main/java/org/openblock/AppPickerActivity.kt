@@ -35,7 +35,13 @@ object AppCache {
     }
 }
 
-/** modes: "apps" (toggle a profile's blocked apps), "safe" (fill a home slot), "drawer" (launch an app) */
+/**
+ * modes:
+ * - "apps": toggle a profile's blocked apps
+ * - "safe": fill a single home slot
+ * - "safe_multi": multi-select safe apps allowed while locked
+ * - "drawer": launch an app
+ */
 class AppPickerActivity : Activity() {
     private class Row(val root: View, val icon: ImageView, val label: TextView, val sw: Switch)
 
@@ -56,14 +62,25 @@ class AppPickerActivity : Activity() {
             val a = shown[i]
             row.icon.setImageDrawable(a.icon); row.label.text = a.label
             val pr = profile
-            if (mode == "apps" && pr != null) {
-                row.sw.visibility = View.VISIBLE
-                row.sw.setOnCheckedChangeListener(null)
-                row.sw.isChecked = a.pkg in pr.apps
-                row.sw.setOnCheckedChangeListener { _, c ->
-                    pr.apps = if (c) pr.apps + a.pkg else pr.apps - a.pkg; st.save(pr)
+            when {
+                mode == "apps" && pr != null -> {
+                    row.sw.visibility = View.VISIBLE
+                    row.sw.setOnCheckedChangeListener(null)
+                    row.sw.isChecked = a.pkg in pr.apps
+                    row.sw.setOnCheckedChangeListener { _, c ->
+                        pr.apps = if (c) pr.apps + a.pkg else pr.apps - a.pkg; st.save(pr)
+                    }
                 }
-            } else row.sw.visibility = View.GONE
+                mode == "safe_multi" -> {
+                    row.sw.visibility = View.VISIBLE
+                    row.sw.setOnCheckedChangeListener(null)
+                    row.sw.isChecked = a.pkg in st.safe()
+                    row.sw.setOnCheckedChangeListener { _, c ->
+                        st.toggleSafeApp(a.pkg, c)
+                    }
+                }
+                else -> row.sw.visibility = View.GONE
+            }
             row.root.setOnClickListener { onTap(a, row) }
             return row.root
         }
@@ -82,7 +99,7 @@ class AppPickerActivity : Activity() {
 
     private fun onTap(a: AppCache.App, row: Row) {
         when (mode) {
-            "apps" -> row.sw.toggle()
+            "apps", "safe_multi" -> row.sw.toggle()
             "safe" -> { st.setSlot(slot, a.pkg); finish() }
             else -> {
                 val reason = st.blockReason(a.pkg, false)
@@ -93,8 +110,17 @@ class AppPickerActivity : Activity() {
     }
 
     private fun refilter() {
-        val f = all.filter { it.label.contains(query, true) }
-        shown = if (mode == "apps") f.sortedWith(compareBy({ it.pkg !in initial }, { it.label.lowercase() })) else f
+        val base = if (mode == "safe" || mode == "safe_multi") {
+            all.filter { !st.isStrictPkg(it.pkg) }
+        } else {
+            all
+        }
+        val f = base.filter { it.label.contains(query, true) }
+        shown = if (mode == "apps" || mode == "safe_multi") {
+            f.sortedWith(compareBy({ it.pkg !in initial }, { it.label.lowercase() }))
+        } else {
+            f
+        }
         adapter.notifyDataSetChanged()
     }
 
@@ -105,16 +131,26 @@ class AppPickerActivity : Activity() {
         slot = intent.getIntExtra("slot", 0)
         if (mode != "drawer" && st.lockedNow()) { toast("Locked during your session"); finish(); return }
         profile = st.profiles().find { it.id == intent.getStringExtra("profile") }
-        initial = profile?.apps ?: emptySet()
+        initial = if (mode == "safe_multi") st.safe() else (profile?.apps ?: emptySet())
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; fitsSystemWindows = true }
         val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(dp(24), dp(16), dp(24), dp(8)) }
-        head.addView(tv(when (mode) { "safe" -> "Choose a safe app"; "drawer" -> "All apps"; else -> "Blocked apps" }, 26f, C.ink, "sans-serif-medium"),
+        head.addView(tv(when (mode) {
+            "safe" -> "Choose a safe app"
+            "safe_multi" -> "Safe apps"
+            "drawer" -> "All apps"
+            else -> "Blocked apps"
+        }, 26f, C.ink, "sans-serif-medium"),
             LinearLayout.LayoutParams(0, -2, 1f))
-        head.addView(tv(if (mode == "apps") "Done" else "Close", 15f, C.accent, "sans-serif-medium").apply {
+        head.addView(tv(if (mode == "apps" || mode == "safe_multi") "Done" else "Close", 15f, C.accent, "sans-serif-medium").apply {
             setPadding(dp(8), dp(8), 0, dp(8)); setOnClickListener { finish() }
         })
         root.addView(head)
+        if (mode == "safe_multi") {
+            root.addView(tv("All other apps are blocked during a session. Settings and uninstallers stay locked.", 13f, C.mute).apply {
+                setPadding(dp(24), 0, dp(24), dp(6))
+            })
+        }
         val search = android.widget.EditText(this).apply {
             hint = "Search apps"; setHintTextColor(C.mute); setTextColor(C.ink); setSingleLine(); textSize = 15f
             background = rr(C.raised, 16); setPadding(dp(18), dp(14), dp(18), dp(14))

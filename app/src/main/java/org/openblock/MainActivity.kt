@@ -3,7 +3,9 @@ package org.openblock
 import android.app.Activity
 import android.app.AppOpsManager
 import android.app.TimePickerDialog
+import android.app.admin.DevicePolicyManager
 import android.app.usage.UsageStatsManager
+import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.graphics.Typeface
@@ -92,9 +94,17 @@ class MainActivity : Activity() {
         val ops = getSystemService(Context.APP_OPS_SERVICE) as AppOpsManager
         return ops.unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), packageName) == AppOpsManager.MODE_ALLOWED
     }
-    private fun isHome(): Boolean {
-        val ri = packageManager.resolveActivity(Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME), 0)
-        return ri?.activityInfo?.packageName == packageName
+    private fun adminOn(): Boolean {
+        val dpm = getSystemService(Context.DEVICE_POLICY_SERVICE) as? DevicePolicyManager ?: return false
+        return dpm.isAdminActive(ComponentName(this, OpenBlockAdminReceiver::class.java))
+    }
+    private fun requestAdmin() {
+        val cn = ComponentName(this, OpenBlockAdminReceiver::class.java)
+        val i = Intent(DevicePolicyManager.ACTION_ADD_DEVICE_ADMIN).apply {
+            putExtra(DevicePolicyManager.EXTRA_DEVICE_ADMIN, cn)
+            putExtra(DevicePolicyManager.EXTRA_ADD_EXPLANATION, "Prevents OpenBlock from being uninstalled while active.")
+        }
+        try { startActivity(i) } catch (_: Exception) { toast("Could not open Device Admin settings") }
     }
 
     // ---------- lifecycle ----------
@@ -178,7 +188,7 @@ class MainActivity : Activity() {
         val p = st.cur()
         if (st.sessionActive()) {
             add(tv("Locked in", 28f, font = "sans-serif-medium"))
-            add(tv("Press Home any time. Your focus screen shows until the timer ends.", 14f, C.mute), 4)
+            add(tv("All other apps are blocked. Your focus screen stays locked until the timer ends.", 14f, C.mute), 4)
             val d = DialView(this).also { dial = it }
             content.addView(d, LinearLayout.LayoutParams(dp(270), dp(270)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(20) })
             updateDial()
@@ -187,7 +197,7 @@ class MainActivity : Activity() {
             return
         }
         add(tv("Lock your phone", 28f, font = "sans-serif-medium"))
-        if (!accOn()) banner("Blocking is off", "Turn on OpenBlock in Accessibility so it can close blocked apps.", "Turn on") {
+        if (!accOn()) banner("Blocking is off", "Turn on OpenBlock in Accessibility so it can instantly lock apps.", "Turn on") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
         val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
@@ -206,6 +216,11 @@ class MainActivity : Activity() {
         val size = minOf(resources.displayMetrics.widthPixels - dp(64), dp(280))
         val cd = ConcentricDial(this).also { it.hours = selH; it.minutes = selM; it.days = selD; it.locked = selD >= 15 }
         content.addView(cd, LinearLayout.LayoutParams(size, size).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
+
+        val safeCount = st.safe().size
+        add(pill("Safe apps ($safeCount allowed)", false) {
+            startActivity(Intent(this, AppPickerActivity::class.java).putExtra("mode", "safe_multi"))
+        }, 14)
 
         val start = pill("") { }
         val wheel = DayWheelView(this)
@@ -229,7 +244,7 @@ class MainActivity : Activity() {
             }
         }
         sync()
-        add(start, 16)
+        add(start, 10)
         if (p.cycleFocus > 0) add(tv("Study cycles: ${p.cycleFocus} min focus, ${p.cycleBreak} min break", 13f, C.mute).apply { gravity = Gravity.CENTER }, 8)
 
         content.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
@@ -243,7 +258,7 @@ class MainActivity : Activity() {
         st.profiles().forEach { pr ->
             val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = rr(C.raised, 18); setPadding(dp(18), dp(16), dp(18), dp(16)); pressable() }
             row.addView(tv(pr.name, 17f, font = "sans-serif-medium"))
-            val bits = mutableListOf(if (pr.lockAll) "safe apps only" else "${pr.apps.size} apps")
+            val bits = mutableListOf(if (pr.lockAll) "all apps blocked except safe (${st.safe().size})" else "${pr.apps.size} apps")
             if (pr.sites.isNotEmpty()) bits.add("${pr.sites.size} sites")
             if (pr.cycleFocus > 0) bits.add("${pr.cycleFocus}/${pr.cycleBreak} cycles")
             if (pr.schedOn) bits.add("${fmtT(pr.schedStart)} to ${fmtT(pr.schedEnd)}")
@@ -252,14 +267,14 @@ class MainActivity : Activity() {
             add(row, 12)
         }
         add(pill("New profile") {
-            val opts = arrayOf("Focus (safe apps only)", "Study (25 / 5 cycles)", "Sleep schedule", "Blank")
+            val opts = arrayOf("Focus (safe apps only)", "Study (25 / 5 cycles)", "Sleep schedule", "Blank (safe apps only)")
             dlg().setTitle("Start from").setItems(opts) { _, w ->
                 val id = UUID.randomUUID().toString().take(8)
                 val np = when (w) {
                     0 -> Profile(id, "Focus", "focus", lockAll = true)
-                    1 -> Profile(id, "Study", "study", apps = Profile.SOCIAL, minutes = 120, cycleFocus = 25, cycleBreak = 5)
+                    1 -> Profile(id, "Study", "study", lockAll = true, apps = Profile.SOCIAL, minutes = 120, cycleFocus = 25, cycleBreak = 5)
                     2 -> Profile(id, "Sleep", "sleep", lockAll = true, schedOn = true, schedStart = 22 * 60, schedEnd = 7 * 60, schedDays = Profile.ALL_DAYS)
-                    else -> Profile(id, "Profile", "custom")
+                    else -> Profile(id, "Profile", "custom", lockAll = true)
                 }
                 st.saveAll(st.profiles() + np); editId = id; render()
             }.show()
@@ -283,12 +298,15 @@ class MainActivity : Activity() {
         add(name)
 
         heading("What gets blocked", 20)
-        switchRow("Only safe apps work", "During a block everything else closes. Safe apps are the ones in your home slots.", p.lockAll, 8) {
+        switchRow("Only safe apps work", "All other apps are blocked during a lock. Tap Safe apps below to choose which ones stay open.", p.lockAll, 8) {
             p.lockAll = it; st.save(p)
         }
+        add(pill("Safe apps (${st.safe().size} allowed)", false) {
+            startActivity(Intent(this, AppPickerActivity::class.java).putExtra("mode", "safe_multi"))
+        }, 12)
         add(pill("Choose blocked apps (${p.apps.size})", false) {
             startActivity(Intent(this, AppPickerActivity::class.java).putExtra("mode", "apps").putExtra("profile", p.id))
-        }, 14)
+        }, 10)
         add(tv("These also use this profile's time and open limits.", 13f, C.mute), 6)
         listSection("Websites", "example.com", "Subdomains match too.", p.sites, { it.removePrefix("https://").removePrefix("http://").removePrefix("www.").trimEnd('/') }) { p.sites = it; st.save(p) }
         listSection("Keywords", "a word or phrase", "Blocks browser pages whose address contains it.", p.keywords, { it }) { p.keywords = it; st.save(p) }
@@ -427,17 +445,18 @@ class MainActivity : Activity() {
 
         divider()
         heading("Focus screen", 20)
-        add(tv("While a session runs, OpenBlock's focus screen shows when you unlock your phone or press Home. When the timer ends, your phone goes back to normal. No default home app needed.", 13f, C.mute), 4)
+        add(tv("While a session runs, OpenBlock locks the screen over Home, Recents, and all non-safe apps immediately. When the timer ends or you pull the parachute, your phone returns to normal.", 13f, C.mute), 4)
 
         divider()
         heading("Parachute", 20)
         add(tv("Sessions can't be ended early any other way. You get one parachute per day. Unused ones don't stack, so tomorrow you still only get one.", 13f, C.mute), 4)
         add(chuteRow(st) { render(false, true) }, 12)
-        switchRow("Lock Settings during sessions", "Keeps the Settings app and uninstaller closed while a session runs.", st.strict, 18) { st.strict = it }
+        switchRow("Lock Settings during sessions", "Keeps Settings and uninstallers closed while a session runs.", st.strict, 18) { st.strict = it }
 
         divider()
         heading("Permissions", 20)
-        perm("Accessibility", "Closes blocked apps and sites", accOn()) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        perm("Accessibility", "Enforces instant focus lock over apps", accOn()) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+        perm("Uninstall protection", "Blocks uninstalling OpenBlock (Device Admin)", adminOn()) { requestAdmin() }
         perm("Usage access", "Needed for time limits and stats", usageOn()) { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
         perm("Notification access", "Needed to mute notifications", notifOn()) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
 

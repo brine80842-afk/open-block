@@ -6,26 +6,34 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Bundle
 import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.View
 import android.widget.*
 
 /**
- * The focus screen. It is only up while a session runs: the service brings it forward when you
- * unlock or press Home. When the timer ends it closes and your phone is back to normal.
+ * The focus screen. It stays up while a session runs: BlockService enforces it instantly
+ * with an overlay and brings it forward whenever you leave, press Home, or open Recents.
+ * When the timer ends or the parachute is pulled, it closes and your phone returns to normal.
  */
 class HomeActivity : Activity() {
     private lateinit var st: Store
     private lateinit var root: LinearLayout
     private var dial: DialView? = null
     private var wasLocked = false
-    private val h = Handler()
+    private var leavingIntentionally = false
+    private val h = Handler(Looper.getMainLooper())
     private val ticker = object : Runnable {
         override fun run() {
             st.settle()
-            if (!st.sessionActive()) { finish(); return }
+            if (!st.sessionActive()) {
+                BlockService.onSessionChanged()
+                finish()
+                return
+            }
             if (st.lockedNow() != wasLocked) { render(); return }
-            updateDial(); h.postDelayed(this, 1000)
+            updateDial()
+            h.postDelayed(this, 1000)
         }
     }
 
@@ -37,17 +45,40 @@ class HomeActivity : Activity() {
     }
 
     override fun onResume() {
-        super.onResume(); st.settle()
-        if (!st.sessionActive()) { finish(); return }
+        super.onResume()
+        leavingIntentionally = false
+        st.settle()
+        if (!st.sessionActive()) {
+            BlockService.onSessionChanged()
+            finish()
+            return
+        }
         render()
     }
+
     override fun onNewIntent(i: Intent) {
         super.onNewIntent(i); setIntent(i)
+        leavingIntentionally = false
         i.getStringExtra("reason")?.let { toast("Blocked: $it") }
         if (st.sessionActive()) render()
     }
-    override fun onPause() { h.removeCallbacks(ticker); super.onPause() }
-    @Deprecated("Deprecated in Java") override fun onBackPressed() { if (!st.lockedNow()) finish() }
+
+    override fun onUserLeaveHint() {
+        super.onUserLeaveHint()
+        if (st.lockedNow() && !leavingIntentionally) {
+            BlockService.enforceNow()
+        }
+    }
+
+    override fun onPause() {
+        h.removeCallbacks(ticker)
+        super.onPause()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onBackPressed() {
+        if (!st.lockedNow()) finish()
+    }
 
     private fun updateDial() {
         val d = dial ?: return
@@ -66,7 +97,11 @@ class HomeActivity : Activity() {
             format12Hour = "EEE, d MMM"; format24Hour = "EEE, d MMM"; textSize = 14f; setTextColor(C.mute)
         }, LinearLayout.LayoutParams(0, -2, 1f))
         top.addView(tv("Control", 14f, C.accent, "sans-serif-medium").apply {
-            setPadding(dp(12), dp(8), 0, dp(8)); setOnClickListener { startActivity(Intent(this@HomeActivity, MainActivity::class.java)) }
+            setPadding(dp(12), dp(8), 0, dp(8))
+            setOnClickListener {
+                leavingIntentionally = true
+                startActivity(Intent(this@HomeActivity, MainActivity::class.java))
+            }
         })
         root.addView(top)
         root.addView(TextClock(this).apply {
@@ -78,21 +113,53 @@ class HomeActivity : Activity() {
         root.addView(d, LinearLayout.LayoutParams(dp(230), dp(230)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
         updateDial()
         val name = st.profiles().find { it.id == st.sessionProfile }?.name ?: "Focus"
-        root.addView(tv(if (locked) "$name. Stay with it." else "Break time. Apps are free until the next focus stretch.", 14f, C.mute)
-            .apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
-        root.addView(chuteRow(st) { finish() }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+        root.addView(tv(
+            if (locked) "$name. Only safe apps are allowed."
+            else "Break time. Apps are free until the next focus stretch.",
+            14f, C.mute
+        ).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(8) })
+        root.addView(chuteRow(st) {
+            BlockService.onSessionChanged()
+            finish()
+        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
 
-        root.addView(tv(if (locked) "Safe apps" else "Safe apps. Tap and hold to edit.", 13f, C.mute).apply { setPadding(0, dp(26), 0, dp(8)) })
+        val safeList = st.slots().filter { it.isNotEmpty() && !st.isStrictPkg(it) }
+        root.addView(tv(
+            if (locked) "Safe apps (${safeList.size})" else "Safe apps. Tap and hold to edit.",
+            13f, C.mute
+        ).apply { setPadding(0, dp(26), 0, dp(8)) })
+
         val cols = 5
         val cell = (resources.displayMetrics.widthPixels - dp(40)) / cols
         val grid = GridLayout(this).apply { columnCount = cols }
-        st.slots().forEachIndexed { i, pkg -> grid.addView(slotView(i, pkg, cell, locked), GridLayout.LayoutParams().apply { width = cell; height = cell + dp(20) }) }
-        if (!locked && st.slotCount < 20) grid.addView(plusView(cell), GridLayout.LayoutParams().apply { width = cell; height = cell + dp(20) })
-        root.addView(grid)
-
-        root.addView(pill("All apps", false) {
-            startActivity(Intent(this, AppPickerActivity::class.java).putExtra("mode", "drawer"))
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(20) })
+        if (locked) {
+            if (safeList.isEmpty()) {
+                root.addView(tv("No safe apps selected for this session.", 13f, C.mute).apply {
+                    setPadding(0, dp(6), 0, dp(10))
+                })
+            } else {
+                safeList.forEach { pkg ->
+                    grid.addView(slotView(-1, pkg, cell, true), GridLayout.LayoutParams().apply { width = cell; height = cell + dp(20) })
+                }
+                root.addView(grid)
+            }
+        } else {
+            st.slots().forEachIndexed { i, pkg ->
+                grid.addView(slotView(i, pkg, cell, false), GridLayout.LayoutParams().apply { width = cell; height = cell + dp(20) })
+            }
+            if (st.slotCount < 30) {
+                grid.addView(plusView(cell), GridLayout.LayoutParams().apply { width = cell; height = cell + dp(20) })
+            }
+            root.addView(grid)
+            root.addView(pill("Manage safe apps", false) {
+                leavingIntentionally = true
+                startActivity(Intent(this, AppPickerActivity::class.java).putExtra("mode", "safe_multi"))
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
+            root.addView(pill("All apps", false) {
+                leavingIntentionally = true
+                startActivity(Intent(this, AppPickerActivity::class.java).putExtra("mode", "drawer"))
+            }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        }
         h.postDelayed(ticker, 1000)
     }
 
@@ -106,7 +173,10 @@ class HomeActivity : Activity() {
             }, LinearLayout.LayoutParams(size, size))
             v.setOnClickListener {
                 if (locked) toast("Locked during your session")
-                else startActivity(Intent(this, AppPickerActivity::class.java).putExtra("mode", "safe").putExtra("slot", i))
+                else {
+                    leavingIntentionally = true
+                    startActivity(Intent(this, AppPickerActivity::class.java).putExtra("mode", "safe").putExtra("slot", i))
+                }
             }
         } else {
             val icon = try { packageManager.getApplicationIcon(pkg) } catch (e: Exception) { null }
@@ -117,9 +187,15 @@ class HomeActivity : Activity() {
             v.setOnClickListener {
                 val reason = st.blockReason(pkg, false)
                 if (reason != null) toast("Blocked: $reason")
-                else packageManager.getLaunchIntentForPackage(pkg)?.let { startActivity(it) }
+                else packageManager.getLaunchIntentForPackage(pkg)?.let { launch ->
+                    leavingIntentionally = true
+                    BlockService.onSafeAppLaunched(pkg)
+                    startActivity(launch)
+                }
             }
-            v.setOnLongClickListener { if (locked) toast("Locked during your session") else slotMenu(i); true }
+            if (!locked && i >= 0) {
+                v.setOnLongClickListener { slotMenu(i); true }
+            }
         }
         return v
     }
@@ -136,7 +212,10 @@ class HomeActivity : Activity() {
         if (st.slotCount > 5) items.add("Remove slot")
         dlg().setItems(items.toTypedArray()) { _, w ->
             when (items[w]) {
-                "Replace app" -> startActivity(Intent(this, AppPickerActivity::class.java).putExtra("mode", "safe").putExtra("slot", i))
+                "Replace app" -> {
+                    leavingIntentionally = true
+                    startActivity(Intent(this, AppPickerActivity::class.java).putExtra("mode", "safe").putExtra("slot", i))
+                }
                 "Clear slot" -> { st.setSlot(i, ""); render() }
                 else -> { st.removeSlot(i); render() }
             }

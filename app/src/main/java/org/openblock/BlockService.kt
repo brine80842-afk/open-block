@@ -6,7 +6,6 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.graphics.PixelFormat
-import android.graphics.Typeface
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -14,6 +13,7 @@ import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
 import android.view.accessibility.AccessibilityEvent
+import android.view.animation.DecelerateInterpolator
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -22,9 +22,13 @@ class BlockService : AccessibilityService() {
         @Volatile private var instance: BlockService? = null
         @Volatile private var safeLaunchPkg: String? = null
         @Volatile private var safeLaunchUntil: Long = 0L
-        private const val POLL_MS = 100L
-        private const val FOCUS_DEBOUNCE_MS = 150L
+        @Volatile var homeResumed: Boolean = false
+        private const val POLL_MS = 200L
+        private const val HOME_LAUNCH_COOLDOWN_MS = 350L
         private const val BLOCK_COUNT_DEBOUNCE_MS = 800L
+        private const val FADE_IN_MS = 80L
+        private const val FADE_OUT_MS = 130L
+        private const val SETTLE_BEFORE_FADE_MS = 90L
 
         fun onSessionChanged() {
             instance?.let { svc ->
@@ -36,8 +40,19 @@ class BlockService : AccessibilityService() {
             safeLaunchPkg = pkg
             safeLaunchUntil = System.currentTimeMillis() + 2500L
             instance?.let { svc ->
-                svc.mainHandler.post { svc.hideOverlay() }
+                svc.mainHandler.post { svc.hideOverlay(immediate = true) }
             }
+        }
+
+        fun onHomeResumed() {
+            homeResumed = true
+            instance?.let { svc ->
+                svc.mainHandler.post { svc.scheduleOverlayFadeOut() }
+            }
+        }
+
+        fun onHomePaused() {
+            homeResumed = false
         }
 
         fun enforceNow() {
@@ -49,19 +64,29 @@ class BlockService : AccessibilityService() {
 
     private val store by lazy { Store(this) }
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val interp = DecelerateInterpolator()
     private var wm: WindowManager? = null
     private var overlayView: View? = null
+    private var overlayDark: Boolean? = null
     private var overlayDial: DialView? = null
     private var overlayReason: TextView? = null
     private var overlayChuteBtn: TextView? = null
     private var overlayChuteSub: TextView? = null
     private var chuteArmedUntil = 0L
-    private var overlayShown = false
+    private var overlayAttached = false
+    private var overlayAnimGen = 0
+    private var lastRenderedSec = -1L
     private var watchdogRunning = false
     private var screenOn = true
     private var lastBlockCount = 0L
-    private var lastFocusLaunch = 0L
+    private var lastHomeLaunch = 0L
     private var lastPkg = ""
+
+    private val fadeOutRunnable = Runnable {
+        if (homeResumed || !store.lockedNow()) {
+            hideOverlay(immediate = false)
+        }
+    }
 
     private val urlBars = listOf(
         "com.android.chrome:id/url_bar",
@@ -80,11 +105,11 @@ class BlockService : AccessibilityService() {
             store.settle()
             if (!store.lockedNow() || !screenOn) {
                 watchdogRunning = false
-                if (!store.lockedNow()) hideOverlay()
+                if (!store.lockedNow()) hideOverlay(immediate = false)
                 return
             }
-            if (overlayShown) updateOverlayClock()
-            checkActiveWindow()
+            if (overlayAttached) updateOverlayClock(force = false)
+            if (!homeResumed) checkActiveWindow()
             mainHandler.postDelayed(this, POLL_MS)
         }
     }
@@ -101,11 +126,11 @@ class BlockService : AccessibilityService() {
                     store.settle()
                     if (store.lockedNow()) {
                         startWatchdog()
-                        if (i.action == Intent.ACTION_USER_PRESENT) {
+                        if (i.action == Intent.ACTION_USER_PRESENT && !homeResumed) {
                             enforceCurrentState(null, false)
                         }
                     } else {
-                        hideOverlay()
+                        hideOverlay(immediate = true)
                     }
                 }
             }
@@ -131,7 +156,8 @@ class BlockService : AccessibilityService() {
     override fun onDestroy() {
         instance = null
         stopWatchdog()
-        hideOverlay()
+        mainHandler.removeCallbacks(fadeOutRunnable)
+        hideOverlay(immediate = true)
         try { unregisterReceiver(screenReceiver) } catch (_: Exception) {}
         super.onDestroy()
     }
@@ -142,10 +168,10 @@ class BlockService : AccessibilityService() {
         store.settle()
         if (store.lockedNow()) {
             startWatchdog()
-            enforceCurrentState(null, false)
+            if (!homeResumed) enforceCurrentState(null, false)
         } else {
             stopWatchdog()
-            hideOverlay()
+            hideOverlay(immediate = false)
         }
     }
 
@@ -153,7 +179,7 @@ class BlockService : AccessibilityService() {
         if (watchdogRunning || !screenOn) return
         watchdogRunning = true
         mainHandler.removeCallbacks(watchdog)
-        mainHandler.post(watchdog)
+        mainHandler.postDelayed(watchdog, POLL_MS)
     }
 
     private fun stopWatchdog() {
@@ -171,6 +197,12 @@ class BlockService : AccessibilityService() {
         return l.contains("recents") || l.contains("overview") || l.contains("quickstep")
     }
 
+    private fun scheduleOverlayFadeOut() {
+        if (!overlayAttached) return
+        mainHandler.removeCallbacks(fadeOutRunnable)
+        mainHandler.postDelayed(fadeOutRunnable, SETTLE_BEFORE_FADE_MS)
+    }
+
     override fun onAccessibilityEvent(e: AccessibilityEvent) {
         store.settle()
         val locked = store.lockedNow()
@@ -179,22 +211,24 @@ class BlockService : AccessibilityService() {
         val pkg = e.packageName?.toString()
         val cls = e.className?.toString() ?: ""
 
-        // If Recents/Overview opens while locked, slam the shield up immediately.
+        // If Recents/Overview opens while locked, bring the shield up immediately.
         if (locked && pkg != null && (pkg.startsWith("com.android.systemui") || store.isHomePkg(pkg)) && isRecentsClass(cls)) {
+            homeResumed = false
             enforceCurrentState("Locked during your session", false)
             return
         }
 
         if (pkg == null) {
-            if (locked && e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
+            if (locked && !homeResumed && e.eventType == AccessibilityEvent.TYPE_WINDOWS_CHANGED) {
                 checkActiveWindow()
             }
             return
         }
 
         if (pkg == packageName) {
-            hideOverlay()
             lastPkg = pkg
+            if (homeResumed) scheduleOverlayFadeOut()
+            else hideOverlay(immediate = false)
             return
         }
 
@@ -221,12 +255,10 @@ class BlockService : AccessibilityService() {
                 return
             }
             if (store.allowedWhileLocked(pkg)) {
-                hideOverlay()
-                // Still check blocked URLs even if a browser is allowed as a safe app.
+                hideOverlay(immediate = false)
                 if (isBrowser) checkBrowserUrls()
                 return
             }
-            // Any non-safe, non-essential app is blocked immediately!
             safeLaunchUntil = 0L
             val reason = store.blockReason(pkg, entered) ?: "Focus lock"
             enforceCurrentState(reason, true)
@@ -245,7 +277,7 @@ class BlockService : AccessibilityService() {
         val root = try { rootInActiveWindow } catch (_: Exception) { null } ?: return
         val pkg = root.packageName?.toString() ?: return
         if (pkg == packageName) {
-            hideOverlay()
+            if (homeResumed) scheduleOverlayFadeOut()
             return
         }
         if (pkg.contains("inputmethod") || pkg.startsWith("com.android.systemui")) return
@@ -259,7 +291,7 @@ class BlockService : AccessibilityService() {
             return
         }
         if (store.allowedWhileLocked(pkg)) {
-            hideOverlay()
+            hideOverlay(immediate = false)
             if (pkg in browserPkgs) checkBrowserUrls()
             return
         }
@@ -282,7 +314,7 @@ class BlockService : AccessibilityService() {
 
     private fun enforceCurrentState(reason: String?, countBlock: Boolean) {
         if (!store.lockedNow()) {
-            hideOverlay()
+            hideOverlay(immediate = false)
             return
         }
         if (countBlock) {
@@ -292,14 +324,15 @@ class BlockService : AccessibilityService() {
                 store.addBlock()
             }
         }
+        mainHandler.removeCallbacks(fadeOutRunnable)
         showOverlay(reason)
         bringHomeForward(reason)
     }
 
     private fun bringHomeForward(reason: String?) {
         val now = System.currentTimeMillis()
-        if (now - lastFocusLaunch < FOCUS_DEBOUNCE_MS) return
-        lastFocusLaunch = now
+        if (now - lastHomeLaunch < HOME_LAUNCH_COOLDOWN_MS) return
+        lastHomeLaunch = now
         val i = Intent(this, HomeActivity::class.java).apply {
             addFlags(
                 Intent.FLAG_ACTIVITY_NEW_TASK or
@@ -333,6 +366,7 @@ class BlockService : AccessibilityService() {
 
     private fun buildOverlay(): View {
         C.apply(store.dark)
+        overlayDark = store.dark
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL or Gravity.CENTER_VERTICAL
@@ -389,7 +423,7 @@ class BlockService : AccessibilityService() {
             if (now < chuteArmedUntil) {
                 chuteArmedUntil = 0L
                 store.useChute()
-                hideOverlay()
+                hideOverlay(immediate = false)
                 stopWatchdog()
                 toast("Parachute pulled. Session ended.")
             } else {
@@ -417,11 +451,14 @@ class BlockService : AccessibilityService() {
         }
     }
 
-    private fun updateOverlayClock() {
+    private fun updateOverlayClock(force: Boolean) {
         val d = overlayDial ?: return
         val ph = store.phase()
+        val sec = ph.leftMs / 1000
+        if (!force && sec == lastRenderedSec) return
+        lastRenderedSec = sec
         d.frac = ph.frac
-        d.big = fmtClock(ph.leftMs / 1000)
+        d.big = fmtClock(sec)
         d.small = if (ph.focus) "focus" else "break"
         d.invalidate()
         updateOverlayChute()
@@ -429,37 +466,81 @@ class BlockService : AccessibilityService() {
 
     private fun showOverlay(reason: String?) {
         val manager = wm ?: return
-        if (overlayView == null) {
+        if (overlayView == null || overlayDark != store.dark) {
+            if (overlayAttached) {
+                try { manager.removeViewImmediate(overlayView) } catch (_: Exception) {}
+                overlayAttached = false
+            }
             overlayView = buildOverlay()
         }
+        val v = overlayView ?: return
         val name = store.profiles().find { it.id == store.sessionProfile }?.name ?: "Focus"
         overlayReason?.text = reason ?: "$name is active"
-        updateOverlayClock()
-        if (overlayShown) return
-        val flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-            WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.MATCH_PARENT,
-            WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
-            flags,
-            PixelFormat.OPAQUE
-        ).apply {
-            gravity = Gravity.TOP or Gravity.START
+        updateOverlayClock(force = true)
+
+        overlayAnimGen++
+        v.animate().cancel()
+
+        if (!overlayAttached) {
+            val flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.MATCH_PARENT,
+                WindowManager.LayoutParams.TYPE_ACCESSIBILITY_OVERLAY,
+                flags,
+                PixelFormat.TRANSLUCENT
+            ).apply {
+                gravity = Gravity.TOP or Gravity.START
+            }
+            v.alpha = 0f
+            try {
+                manager.addView(v, params)
+                overlayAttached = true
+            } catch (_: Exception) {
+                overlayAttached = false
+                return
+            }
         }
-        try {
-            manager.addView(overlayView, params)
-            overlayShown = true
-        } catch (_: Exception) {
-            overlayShown = false
+
+        if (v.alpha < 1f) {
+            v.animate()
+                .alpha(1f)
+                .setDuration(FADE_IN_MS)
+                .setInterpolator(interp)
+                .start()
         }
     }
 
-    private fun hideOverlay() {
+    private fun hideOverlay(immediate: Boolean) {
+        mainHandler.removeCallbacks(fadeOutRunnable)
         val v = overlayView ?: return
         chuteArmedUntil = 0L
-        if (!overlayShown) return
-        try { wm?.removeView(v) } catch (_: Exception) {}
-        overlayShown = false
+        if (!overlayAttached) return
+
+        val gen = ++overlayAnimGen
+        v.animate().cancel()
+
+        if (immediate) {
+            try { wm?.removeViewImmediate(v) } catch (_: Exception) {
+                try { wm?.removeView(v) } catch (_: Exception) {}
+            }
+            overlayAttached = false
+            v.alpha = 1f
+            return
+        }
+
+        v.animate()
+            .alpha(0f)
+            .setDuration(FADE_OUT_MS)
+            .setInterpolator(interp)
+            .withEndAction {
+                if (gen == overlayAnimGen && overlayAttached) {
+                    try { wm?.removeView(v) } catch (_: Exception) {}
+                    overlayAttached = false
+                    v.alpha = 1f
+                }
+            }
+            .start()
     }
 }

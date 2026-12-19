@@ -29,7 +29,7 @@ class MainActivity : Activity() {
     private lateinit var content: LinearLayout
     private lateinit var nav: LinearLayout
     private lateinit var scroll: ScrollView
-    private var tab = 0
+    private var tab = 0 // 0 = Focus, 1 = Stats, 2 = Settings
     private var editId: String? = null
     private var dial: DialView? = null
     private var wasLocked = false
@@ -49,32 +49,49 @@ class MainActivity : Activity() {
     private fun <T : View> add(v: T, top: Int = 0, parent: LinearLayout = content): T {
         parent.addView(v, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(top) }); return v
     }
-    private fun divider() = add(View(this).apply { setBackgroundColor(C.line) }, 24).also { it.layoutParams.height = dp(1) }
-    private fun heading(t: String, top: Int = 28) = add(tv(t, 18f, font = "sans-serif-medium"), top)
+    private fun divider() = add(View(this).apply { setBackgroundColor(C.line) }, 22).also { it.layoutParams.height = dp(1) }
+    private fun heading(t: String, top: Int = 24) = add(tv(t, 15f, C.mute, "sans-serif-medium"), top)
 
-    private fun switchRow(title: String, desc: String, on: Boolean, top: Int = 16, cb: (Boolean) -> Unit) {
+    private fun card(top: Int = 12, build: LinearLayout.() -> Unit): LinearLayout {
+        val c = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = rr(C.raised, 18)
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+        }
+        c.build()
+        return add(c, top)
+    }
+
+    private fun cardDivider(parent: LinearLayout) {
+        parent.addView(
+            View(this).apply { setBackgroundColor(C.line) },
+            LinearLayout.LayoutParams(-1, dp(1)).apply { topMargin = dp(12); bottomMargin = dp(12) }
+        )
+    }
+
+    private fun switchRow(title: String, desc: String, on: Boolean, top: Int = 14, parent: LinearLayout = content, cb: (Boolean) -> Unit) {
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(tv(title, 16f, font = "sans-serif-medium"))
+        col.addView(tv(title, 15f, font = "sans-serif-medium"))
         if (desc.isNotEmpty()) col.addView(tv(desc, 13f, C.mute))
         row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
         row.addView(Switch(this).apply { isChecked = on; setOnCheckedChangeListener { _, c -> cb(c) } })
-        add(row, top)
+        add(row, top, parent)
     }
 
     private fun stepper(title: String, value: String, minus: () -> Unit, plus: () -> Unit) {
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        row.addView(tv(title, 16f, font = "sans-serif-medium"), LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(tv(title, 15f, font = "sans-serif-medium"), LinearLayout.LayoutParams(0, -2, 1f))
         fun btn(s: String, f: () -> Unit) = tv(s, 20f, C.accent, "sans-serif-medium").apply {
             gravity = Gravity.CENTER; background = rr(C.accentSoft, 20); pressable(); setOnClickListener { f() }
         }
-        row.addView(btn("−", minus), LinearLayout.LayoutParams(dp(40), dp(40)))
-        row.addView(tv(value, 15f).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(dp(84), -2))
-        row.addView(btn("+", plus), LinearLayout.LayoutParams(dp(40), dp(40)))
+        row.addView(btn("−", minus), LinearLayout.LayoutParams(dp(38), dp(38)))
+        row.addView(tv(value, 14f).apply { gravity = Gravity.CENTER }, LinearLayout.LayoutParams(dp(80), -2))
+        row.addView(btn("+", plus), LinearLayout.LayoutParams(dp(38), dp(38)))
         add(row, 14)
     }
 
-    private fun segmented(items: List<String>, sel: Int, top: Int = 16, onSel: (Int) -> Unit) {
+    private fun segmented(items: List<String>, sel: Int, top: Int = 12, onSel: (Int) -> Unit) {
         val seg = LinearLayout(this).apply { background = rr(C.raised, 22); setPadding(dp(4), dp(4), dp(4), dp(4)) }
         items.forEachIndexed { i, n ->
             seg.addView(tv(n, 14f, if (i == sel) C.onAccent else C.ink, if (i == sel) "sans-serif-medium" else "sans-serif").apply {
@@ -124,7 +141,7 @@ class MainActivity : Activity() {
     override fun onResume() { super.onResume(); st.settle(); render(false, true) }
     override fun onPause() { h.removeCallbacks(ticker); super.onPause() }
     @Deprecated("Deprecated in Java")
-    override fun onBackPressed() { if (tab == 1 && editId != null) { editId = null; render() } else super.onBackPressed() }
+    override fun onBackPressed() { if (tab == 2 && editId != null) { editId = null; render() } else super.onBackPressed() }
 
     private fun render(anim: Boolean = true, keep: Boolean = false) {
         h.removeCallbacks(ticker)
@@ -134,22 +151,21 @@ class MainActivity : Activity() {
         content.setPadding(dp(24), dp(20), dp(24), if (tab == 0 && !st.sessionActive()) 0 else dp(28))
         when (tab) {
             0 -> focusTab()
-            1 -> if (wasLocked) lockedTab("Profiles") else if (editId == null) profilesTab() else editorTab()
-            2 -> statsTab()
-            else -> if (wasLocked) lockedTab("Settings") else settingsTab()
+            1 -> statsTab()
+            else -> if (wasLocked) lockedTab("Settings") else if (editId == null) settingsTab() else editorTab()
         }
         buildNav()
         scroll.post { scroll.scrollTo(0, if (keep) y else 0) }
         if (anim) {
-            content.alpha = 0f; content.translationY = dp(12).toFloat()
-            content.animate().alpha(1f).translationY(0f).setDuration(170).start()
+            content.alpha = 0f; content.translationY = dp(10).toFloat()
+            content.animate().alpha(1f).translationY(0f).setDuration(150).start()
         }
         if (st.sessionActive()) h.postDelayed(ticker, 1000)
     }
 
     private fun buildNav() {
         nav.removeAllViews()
-        listOf("Focus", "Profiles", "Stats", "Settings").forEachIndexed { i, name ->
+        listOf("Focus", "Stats", "Settings").forEachIndexed { i, name ->
             val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
             col.addView(View(this).apply { setBackgroundColor(if (i == tab) C.accent else 0) }, LinearLayout.LayoutParams(dp(28), dp(3)))
             col.addView(tv(name, 14f, if (i == tab) C.accent else C.mute, if (i == tab) "sans-serif-medium" else "sans-serif")
@@ -173,31 +189,55 @@ class MainActivity : Activity() {
 
     private fun banner(title: String, body: String, btn: String, go: () -> Unit) {
         val b = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = rr(C.raised, 16); setPadding(dp(18), dp(16), dp(18), dp(16)) }
-        b.addView(tv(title, 16f, font = "sans-serif-medium")); b.addView(tv(body, 13f, C.mute))
+        b.addView(tv(title, 15f, font = "sans-serif-medium")); b.addView(tv(body, 13f, C.mute))
         add(pill(btn, true, go), 12, b)
-        add(b, 16)
+        add(b, 14)
     }
 
     private fun lockedTab(title: String) {
         add(tv(title, 28f, font = "sans-serif-medium"))
-        add(tv("Locked until your focus stretch ends. Only the parachute can end it early.", 14f, C.mute), 4)
+        add(tv("Locked until your session ends. Only the parachute can unlock early.", 14f, C.mute), 6)
         add(chuteRow(st) { render(false) }, 20)
+    }
+
+    private fun safeAppsCard(top: Int) {
+        val safeList = st.safe().toList()
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = rr(C.raised, 18)
+            setPadding(dp(18), dp(14), dp(18), dp(14))
+            pressable()
+            setOnClickListener {
+                startActivity(Intent(this@MainActivity, AppPickerActivity::class.java).putExtra("mode", "safe_multi"))
+            }
+        }
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(tv("Safe apps", 15f, C.ink, "sans-serif-medium"))
+        col.addView(tv(
+            if (safeList.isEmpty()) "None selected · all apps blocked"
+            else "${safeList.size} allowed · all other apps blocked",
+            13f, C.mute
+        ))
+        card.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+        card.addView(tv("Choose ›", 14f, C.accent, "sans-serif-medium"))
+        add(card, top)
     }
 
     private fun focusTab() {
         val p = st.cur()
         if (st.sessionActive()) {
             add(tv("Locked in", 28f, font = "sans-serif-medium"))
-            add(tv("All other apps are blocked. Your focus screen stays locked until the timer ends.", 14f, C.mute), 4)
+            add(tv("Only your safe apps are allowed until the timer finishes.", 14f, C.mute), 4)
             val d = DialView(this).also { dial = it }
-            content.addView(d, LinearLayout.LayoutParams(dp(270), dp(270)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(20) })
+            content.addView(d, LinearLayout.LayoutParams(dp(260), dp(260)).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(20) })
             updateDial()
             add(pill("Open focus screen") { startActivity(Intent(this, HomeActivity::class.java)) }, 20)
             add(chuteRow(st) { render(false) }, 14)
             return
         }
-        add(tv("Lock your phone", 28f, font = "sans-serif-medium"))
-        if (!accOn()) banner("Blocking is off", "Turn on OpenBlock in Accessibility so it can instantly lock apps.", "Turn on") {
+        add(tv("Focus", 28f, font = "sans-serif-medium"))
+        if (!accOn()) banner("Blocking is off", "Turn on Accessibility so OpenBlock can lock your phone.", "Turn on") {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
         }
         val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
@@ -205,22 +245,20 @@ class MainActivity : Activity() {
         st.profiles().forEach { pr ->
             val sel = pr.id == p.id
             row.addView(tv(pr.name, 14f, if (sel) C.onAccent else C.ink, "sans-serif-medium").apply {
-                setPadding(dp(16), dp(10), dp(16), dp(10)); background = rr(if (sel) C.accent else C.raised, 20)
+                setPadding(dp(16), dp(9), dp(16), dp(9)); background = rr(if (sel) C.accent else C.raised, 20)
                 pressable(); setOnClickListener { st.active = pr.id; render(false) }
             }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
         }
-        hs.addView(row); add(hs, 14)
+        hs.addView(row); add(hs, 12)
 
         val m = p.minutes.coerceIn(1, 21600)
         selD = m / 1440; selH = (m % 1440) / 60; selM = m % 60
-        val size = minOf(resources.displayMetrics.widthPixels - dp(64), dp(280))
+        val size = minOf(resources.displayMetrics.widthPixels - dp(72), dp(260))
         val cd = ConcentricDial(this).also { it.hours = selH; it.minutes = selM; it.days = selD; it.locked = selD >= 15 }
-        content.addView(cd, LinearLayout.LayoutParams(size, size).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(14) })
+        content.addView(cd, LinearLayout.LayoutParams(size, size).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = dp(12) })
 
-        val safeCount = st.safe().size
-        add(pill("Safe apps ($safeCount allowed)", false) {
-            startActivity(Intent(this, AppPickerActivity::class.java).putExtra("mode", "safe_multi"))
-        }, 14)
+        // Dedicated Safe Apps option right in the Focus column
+        safeAppsCard(14)
 
         val start = pill("") { }
         val wheel = DayWheelView(this)
@@ -244,181 +282,51 @@ class MainActivity : Activity() {
             }
         }
         sync()
-        add(start, 10)
-        if (p.cycleFocus > 0) add(tv("Study cycles: ${p.cycleFocus} min focus, ${p.cycleBreak} min break", 13f, C.mute).apply { gravity = Gravity.CENTER }, 8)
+        add(start, 12)
+        if (p.cycleFocus > 0) add(tv("Cycles: ${p.cycleFocus}m focus · ${p.cycleBreak}m break", 13f, C.mute).apply { gravity = Gravity.CENTER }, 8)
 
         content.addView(View(this), LinearLayout.LayoutParams(-1, 0, 1f))
-        content.addView(wheel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(12); marginStart = -dp(24); marginEnd = -dp(24) })
-    }
-
-    // ---------- Profiles ----------
-    private fun profilesTab() {
-        add(tv("Profiles", 28f, font = "sans-serif-medium"))
-        add(tv("Each profile has its own blocklist, schedule and limits.", 14f, C.mute), 4)
-        st.profiles().forEach { pr ->
-            val row = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = rr(C.raised, 18); setPadding(dp(18), dp(16), dp(18), dp(16)); pressable() }
-            row.addView(tv(pr.name, 17f, font = "sans-serif-medium"))
-            val bits = mutableListOf(if (pr.lockAll) "all apps blocked except safe (${st.safe().size})" else "${pr.apps.size} apps")
-            if (pr.sites.isNotEmpty()) bits.add("${pr.sites.size} sites")
-            if (pr.cycleFocus > 0) bits.add("${pr.cycleFocus}/${pr.cycleBreak} cycles")
-            if (pr.schedOn) bits.add("${fmtT(pr.schedStart)} to ${fmtT(pr.schedEnd)}")
-            row.addView(tv(bits.joinToString(", "), 13f, C.mute))
-            row.setOnClickListener { editId = pr.id; render() }
-            add(row, 12)
-        }
-        add(pill("New profile") {
-            val opts = arrayOf("Focus (safe apps only)", "Study (25 / 5 cycles)", "Sleep schedule", "Blank (safe apps only)")
-            dlg().setTitle("Start from").setItems(opts) { _, w ->
-                val id = UUID.randomUUID().toString().take(8)
-                val np = when (w) {
-                    0 -> Profile(id, "Focus", "focus", lockAll = true)
-                    1 -> Profile(id, "Study", "study", lockAll = true, apps = Profile.SOCIAL, minutes = 120, cycleFocus = 25, cycleBreak = 5)
-                    2 -> Profile(id, "Sleep", "sleep", lockAll = true, schedOn = true, schedStart = 22 * 60, schedEnd = 7 * 60, schedDays = Profile.ALL_DAYS)
-                    else -> Profile(id, "Profile", "custom", lockAll = true)
-                }
-                st.saveAll(st.profiles() + np); editId = id; render()
-            }.show()
-        }, 20)
-    }
-
-    private fun editorTab() {
-        val p = st.profiles().find { it.id == editId } ?: run { editId = null; profilesTab(); return }
-        add(tv("‹ Profiles", 14f, C.accent, "sans-serif-medium").apply {
-            setPadding(0, 0, dp(16), dp(12)); setOnClickListener { editId = null; render() }
-        })
-        val name = EditText(this).apply {
-            setText(p.name); setSingleLine(); textSize = 24f; setTextColor(C.ink); background = null
-            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); setPadding(0, 0, 0, 0)
-            addTextChangedListener(object : TextWatcher {
-                override fun afterTextChanged(s: Editable?) { p.name = s.toString().ifBlank { "Profile" }; st.save(p) }
-                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-            })
-        }
-        add(name)
-
-        heading("What gets blocked", 20)
-        switchRow("Only safe apps work", "All other apps are blocked during a lock. Tap Safe apps below to choose which ones stay open.", p.lockAll, 8) {
-            p.lockAll = it; st.save(p)
-        }
-        add(pill("Safe apps (${st.safe().size} allowed)", false) {
-            startActivity(Intent(this, AppPickerActivity::class.java).putExtra("mode", "safe_multi"))
-        }, 12)
-        add(pill("Choose blocked apps (${p.apps.size})", false) {
-            startActivity(Intent(this, AppPickerActivity::class.java).putExtra("mode", "apps").putExtra("profile", p.id))
-        }, 10)
-        add(tv("These also use this profile's time and open limits.", 13f, C.mute), 6)
-        listSection("Websites", "example.com", "Subdomains match too.", p.sites, { it.removePrefix("https://").removePrefix("http://").removePrefix("www.").trimEnd('/') }) { p.sites = it; st.save(p) }
-        listSection("Keywords", "a word or phrase", "Blocks browser pages whose address contains it.", p.keywords, { it }) { p.keywords = it; st.save(p) }
-
-        divider()
-        heading("Study cycles", 20)
-        add(tv("Focus and break in turns during a session. Blocks apply only in focus stretches. 0 turns this off.", 13f, C.mute), 2)
-        stepper("Focus stretch", if (p.cycleFocus == 0) "Off" else "${p.cycleFocus} min",
-            { p.cycleFocus = maxOf(0, p.cycleFocus - 5); if (p.cycleFocus == 0) p.cycleBreak = 0; st.save(p); render(false, true) },
-            { p.cycleFocus += 5; if (p.cycleBreak == 0) p.cycleBreak = 5; st.save(p); render(false, true) })
-        if (p.cycleFocus > 0) stepper("Break", "${p.cycleBreak} min",
-            { p.cycleBreak = maxOf(5, p.cycleBreak - 5); st.save(p); render(false, true) },
-            { p.cycleBreak += 5; st.save(p); render(false, true) })
-
-        divider()
-        heading("Schedule", 20)
-        switchRow("Block on a schedule", "Repeats every week, no timer needed", p.schedOn, 8) { p.schedOn = it; st.save(p) }
-        val times = LinearLayout(this)
-        times.addView(pill("From ${fmtT(p.schedStart)}", false) {
-            TimePickerDialog(this, { _, hh, mm -> p.schedStart = hh * 60 + mm; st.save(p); render(false, true) }, p.schedStart / 60, p.schedStart % 60, true).show()
-        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
-        times.addView(pill("Until ${fmtT(p.schedEnd)}", false) {
-            TimePickerDialog(this, { _, hh, mm -> p.schedEnd = hh * 60 + mm; st.save(p); render(false, true) }, p.schedEnd / 60, p.schedEnd % 60, true).show()
-        }, LinearLayout.LayoutParams(0, -2, 1f))
-        add(times, 14)
-        val days = LinearLayout(this)
-        listOf("S" to 1, "M" to 2, "T" to 3, "W" to 4, "T" to 5, "F" to 6, "S" to 7).forEach { (l, d) ->
-            val on = d.toString() in p.schedDays
-            val wrap = LinearLayout(this).apply { gravity = Gravity.CENTER }
-            wrap.addView(tv(l, 14f, if (on) C.onAccent else C.ink, "sans-serif-medium").apply {
-                gravity = Gravity.CENTER; background = rr(if (on) C.accent else C.raised, 20)
-                pressable(); setOnClickListener { p.schedDays = if (on) p.schedDays - d.toString() else p.schedDays + d.toString(); st.save(p); render(false, true) }
-            }, LinearLayout.LayoutParams(dp(40), dp(40)))
-            days.addView(wrap, LinearLayout.LayoutParams(0, -2, 1f))
-        }
-        add(days, 14)
-
-        divider()
-        heading("Limits", 20)
-        add(tv("Apply to this profile's blocked apps, even outside sessions.", 13f, C.mute), 2)
-        stepper("Time per day", if (p.limitMin == 0) "Off" else fmtMin(p.limitMin.toLong()),
-            { p.limitMin = maxOf(0, p.limitMin - 15); st.save(p); render(false, true) }, { p.limitMin += 15; st.save(p); render(false, true) })
-        stepper("Opens per day", if (p.launchLimit == 0) "Off" else "${p.launchLimit} opens",
-            { p.launchLimit = maxOf(0, p.launchLimit - 1); st.save(p); render(false, true) }, { p.launchLimit += 1; st.save(p); render(false, true) })
-
-        divider()
-        switchRow("Mute notifications", "Hides notifications from blocked apps while blocking.", p.mute, 8) { p.mute = it; st.save(p) }
-
-        if (st.profiles().size > 1) add(pill("Delete profile", false) {
-            dlg().setTitle("Delete ${p.name}?").setPositiveButton("Delete") { _, _ ->
-                st.saveAll(st.profiles().filter { it.id != p.id }); if (st.active == p.id) st.active = st.profiles().first().id
-                editId = null; render()
-            }.setNegativeButton("Keep", null).show()
-        }, 28)
-    }
-
-    private fun listSection(title: String, hint: String, help: String, cur: Set<String>, norm: (String) -> String, save: (Set<String>) -> Unit) {
-        heading(title, 24)
-        add(tv(help, 13f, C.mute), 2)
-        val et = EditText(this).apply {
-            this.hint = hint; setHintTextColor(C.mute); setTextColor(C.ink); setSingleLine(); inputType = InputType.TYPE_TEXT_VARIATION_URI
-            textSize = 15f; background = rr(C.raised, 16); setPadding(dp(18), dp(14), dp(18), dp(14))
-        }
-        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        row.addView(et, LinearLayout.LayoutParams(0, -2, 1f))
-        row.addView(pill("Add") {
-            val v = norm(et.text.toString().trim().lowercase())
-            if (v.isNotEmpty()) { save(cur + v); render(false, true) }
-        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
-        add(row, 10)
-        cur.sorted().forEach { s ->
-            val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(10), 0, dp(10)) }
-            r.addView(tv(s, 16f), LinearLayout.LayoutParams(0, -2, 1f))
-            r.addView(tv("Remove", 14f, C.accent).apply { setOnClickListener { save(cur - s); render(false, true) } })
-            add(r, 2)
-        }
+        content.addView(wheel, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10); marginStart = -dp(24); marginEnd = -dp(24) })
     }
 
     // ---------- Stats ----------
     private fun statsTab() {
-        add(tv("Your progress", 28f, font = "sans-serif-medium"))
+        add(tv("Stats", 28f, font = "sans-serif-medium"))
         add(tv("Today, on this phone. Nothing leaves it.", 14f, C.mute), 4)
-        val row = LinearLayout(this)
-        fun stat(v: String, l: String) {
-            val c = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-            c.addView(tv(v, 30f, font = "sans-serif-light")); c.addView(tv(l, 13f, C.mute))
-            row.addView(c, LinearLayout.LayoutParams(0, -2, 1f))
+        card(18) {
+            val row = LinearLayout(this@MainActivity)
+            fun stat(v: String, l: String) {
+                val c = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL }
+                c.addView(tv(v, 26f, font = "sans-serif-light")); c.addView(tv(l, 12f, C.mute))
+                row.addView(c, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            stat(fmtMin(st.focusToday().toLong()), "focused")
+            stat(st.blocksToday().toString(), "blocks")
+            stat("${st.streak()} d", "streak")
+            addView(row)
         }
-        stat(fmtMin(st.focusToday().toLong()), "focused"); stat(st.blocksToday().toString(), "blocks"); stat("${st.streak()} d", "streak")
-        add(row, 24)
-        divider()
-        heading("Screen time today", 20)
+        heading("SCREEN TIME TODAY", 24)
         if (!usageOn()) {
             add(tv("Allow usage access to see which apps take your time.", 14f, C.mute), 8)
-            add(pill("Allow usage access") { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }, 14)
+            add(pill("Allow usage access", false) { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }, 12)
             return
         }
         val data = usageToday()
         if (data.isEmpty()) { add(tv("No app usage recorded yet today.", 14f, C.mute), 8); return }
-        add(tv("Accent bars are apps on a blocklist.", 13f, C.mute), 2)
         val max = data.first().second.toFloat()
-        val blocked = st.profiles().flatMap { it.apps }.toSet()
-        data.forEach { (pkg, ms) ->
-            val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-            r.addView(tv(label(pkg), 14f).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(dp(104), -2))
-            val bar = LinearLayout(this)
-            val pf = maxOf(ms / max, 0.04f)
-            bar.addView(View(this).apply { background = rr(if (pkg in blocked) C.accent else C.line, 4) }, LinearLayout.LayoutParams(0, dp(10), pf))
-            bar.addView(View(this), LinearLayout.LayoutParams(0, dp(10), 1f - pf + 0.0001f))
-            r.addView(bar, LinearLayout.LayoutParams(0, -2, 1f))
-            r.addView(tv(fmtMin(ms / 60_000), 13f, C.mute).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(dp(60), -2))
-            add(r, 14)
+        val safeApps = st.safe()
+        card(10) {
+            data.forEachIndexed { idx, (pkg, ms) ->
+                val r = LinearLayout(this@MainActivity).apply { gravity = Gravity.CENTER_VERTICAL }
+                r.addView(tv(label(pkg), 14f).apply { maxLines = 1; ellipsize = TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(dp(100), -2))
+                val bar = LinearLayout(this@MainActivity)
+                val pf = maxOf(ms / max, 0.04f)
+                bar.addView(View(this@MainActivity).apply { background = rr(if (pkg in safeApps) C.accent else C.line, 4) }, LinearLayout.LayoutParams(0, dp(8), pf))
+                bar.addView(View(this@MainActivity), LinearLayout.LayoutParams(0, dp(8), 1f - pf + 0.0001f))
+                r.addView(bar, LinearLayout.LayoutParams(0, -2, 1f))
+                r.addView(tv(fmtMin(ms / 60_000), 13f, C.mute).apply { gravity = Gravity.END }, LinearLayout.LayoutParams(dp(56), -2))
+                addView(r, LinearLayout.LayoutParams(-1, -2).apply { if (idx > 0) topMargin = dp(12) })
+            }
         }
     }
 
@@ -437,38 +345,172 @@ class MainActivity : Activity() {
             .sortedByDescending { it.value }.take(8).map { it.key to it.value }
     }
 
-    // ---------- Settings ----------
+    // ---------- Settings (with merged Profiles) ----------
     private fun settingsTab() {
         add(tv("Settings", 28f, font = "sans-serif-medium"))
-        heading("Appearance", 24)
-        segmented(listOf("Black", "Light"), if (st.dark) 0 else 1, 12) { st.dark = it == 0; recreate() }
 
-        divider()
-        heading("Focus screen", 20)
-        add(tv("While a session runs, OpenBlock locks the screen over Home, Recents, and all non-safe apps immediately. When the timer ends or you pull the parachute, your phone returns to normal.", 13f, C.mute), 4)
+        heading("SAFE APPS", 20)
+        safeAppsCard(8)
 
-        divider()
-        heading("Parachute", 20)
-        add(tv("Sessions can't be ended early any other way. You get one parachute per day. Unused ones don't stack, so tomorrow you still only get one.", 13f, C.mute), 4)
-        add(chuteRow(st) { render(false, true) }, 12)
-        switchRow("Lock Settings during sessions", "Keeps Settings and uninstallers closed while a session runs.", st.strict, 18) { st.strict = it }
+        heading("PROFILES", 24)
+        card(8) {
+            val list = st.profiles()
+            list.forEachIndexed { idx, pr ->
+                if (idx > 0) cardDivider(this)
+                val row = LinearLayout(this@MainActivity).apply {
+                    gravity = Gravity.CENTER_VERTICAL
+                    pressable()
+                    setOnClickListener { editId = pr.id; render() }
+                }
+                val col = LinearLayout(this@MainActivity).apply { orientation = LinearLayout.VERTICAL }
+                col.addView(tv(pr.name, 16f, C.ink, "sans-serif-medium"))
+                val bits = mutableListOf(fmtMin(pr.minutes.toLong()))
+                if (pr.cycleFocus > 0) bits.add("${pr.cycleFocus}/${pr.cycleBreak}m cycles")
+                if (pr.schedOn) bits.add("${fmtT(pr.schedStart)}–${fmtT(pr.schedEnd)}")
+                if (pr.sites.isNotEmpty()) bits.add("${pr.sites.size} sites")
+                col.addView(tv(bits.joinToString(" · "), 13f, C.mute))
+                row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
+                row.addView(tv("Edit ›", 14f, C.accent, "sans-serif-medium"))
+                addView(row)
+            }
+        }
+        add(pill("+ New profile", false) {
+            val opts = arrayOf("Focus", "Study (25 / 5 cycles)", "Sleep schedule")
+            dlg().setTitle("New profile").setItems(opts) { _, w ->
+                val id = UUID.randomUUID().toString().take(8)
+                val np = when (w) {
+                    0 -> Profile(id, "Focus", "focus", minutes = 60)
+                    1 -> Profile(id, "Study", "study", minutes = 120, cycleFocus = 25, cycleBreak = 5)
+                    else -> Profile(id, "Sleep", "sleep", schedOn = true, schedStart = 22 * 60, schedEnd = 7 * 60, schedDays = Profile.ALL_DAYS, minutes = 480)
+                }
+                st.saveAll(st.profiles() + np); editId = id; render()
+            }.show()
+        }, 10)
 
-        divider()
-        heading("Permissions", 20)
-        perm("Accessibility", "Enforces instant focus lock over apps", accOn()) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
-        perm("Uninstall protection", "Blocks uninstalling OpenBlock (Device Admin)", adminOn()) { requestAdmin() }
-        perm("Usage access", "Needed for time limits and stats", usageOn()) { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
-        perm("Notification access", "Needed to mute notifications", notifOn()) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+        heading("PROTECTION", 24)
+        add(chuteRow(st) { render(false, true) }, 8)
+        card(10) {
+            switchRow("Lock Settings & uninstaller", "Prevents changing permissions or removing apps during a session.", st.strict, 0, this) { st.strict = it }
+        }
 
-        add(tv("OpenBlock is free and open source (MIT). No ads, no tracking, no internet permission.", 12f, C.mute), 32)
+        heading("PERMISSIONS", 24)
+        card(8) {
+            perm("Accessibility", "Enforces instant focus lock", accOn(), this) { startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS)) }
+            cardDivider(this)
+            perm("Uninstall protection", "Blocks uninstalling OpenBlock", adminOn(), this) { requestAdmin() }
+            cardDivider(this)
+            perm("Usage access", "Needed for screen time stats", usageOn(), this) { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
+            cardDivider(this)
+            perm("Notification access", "Mutes non-safe app notifications", notifOn(), this) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+        }
+
+        heading("APPEARANCE", 24)
+        segmented(listOf("Black", "Light"), if (st.dark) 0 else 1, 8) { st.dark = it == 0; recreate() }
+
+        add(tv("OpenBlock · free & open source (MIT) · offline", 12f, C.mute).apply { gravity = Gravity.CENTER }, 28)
     }
 
-    private fun perm(name: String, why: String, on: Boolean, go: () -> Unit) {
+    private fun perm(name: String, why: String, on: Boolean, parent: LinearLayout, go: () -> Unit) {
         val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        col.addView(tv(name, 16f, font = "sans-serif-medium")); col.addView(tv(why, 13f, C.mute))
+        col.addView(tv(name, 15f, font = "sans-serif-medium")); col.addView(tv(why, 12f, C.mute))
         row.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
-        if (on) row.addView(tv("On", 14f, C.accent, "sans-serif-medium")) else row.addView(pill("Turn on", false, go))
-        add(row, 14)
+        if (on) row.addView(tv("On", 14f, C.accent, "sans-serif-medium"))
+        else row.addView(tv("Turn on", 14f, C.accent, "sans-serif-medium").apply {
+            setPadding(dp(12), dp(6), dp(12), dp(6))
+            background = rr(C.accentSoft, 14)
+            pressable()
+            setOnClickListener { go() }
+        })
+        parent.addView(row)
+    }
+
+    // ---------- Profile Editor (inside Settings) ----------
+    private fun editorTab() {
+        val p = st.profiles().find { it.id == editId } ?: run { editId = null; settingsTab(); return }
+        add(tv("‹ Settings", 14f, C.accent, "sans-serif-medium").apply {
+            setPadding(0, 0, dp(16), dp(12)); setOnClickListener { editId = null; render() }
+        })
+        val name = EditText(this).apply {
+            setText(p.name); setSingleLine(); textSize = 26f; setTextColor(C.ink); background = null
+            typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); setPadding(0, 0, 0, 0)
+            addTextChangedListener(object : TextWatcher {
+                override fun afterTextChanged(s: Editable?) { p.name = s.toString().ifBlank { "Profile" }; st.save(p) }
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+            })
+        }
+        add(name)
+        add(tv("All apps stay blocked except your Safe apps.", 13f, C.mute), 4)
+
+        heading("STUDY CYCLES", 22)
+        add(tv("Alternate focus and break stretches. Set to Off for a continuous lock.", 13f, C.mute), 4)
+        stepper("Focus stretch", if (p.cycleFocus == 0) "Off" else "${p.cycleFocus} min",
+            { p.cycleFocus = maxOf(0, p.cycleFocus - 5); if (p.cycleFocus == 0) p.cycleBreak = 0; st.save(p); render(false, true) },
+            { p.cycleFocus += 5; if (p.cycleBreak == 0) p.cycleBreak = 5; st.save(p); render(false, true) })
+        if (p.cycleFocus > 0) stepper("Break", "${p.cycleBreak} min",
+            { p.cycleBreak = maxOf(5, p.cycleBreak - 5); st.save(p); render(false, true) },
+            { p.cycleBreak += 5; st.save(p); render(false, true) })
+
+        divider()
+        heading("SCHEDULE", 18)
+        switchRow("Auto-lock on schedule", "Repeats weekly without starting a timer", p.schedOn, 8) { p.schedOn = it; st.save(p) }
+        val times = LinearLayout(this)
+        times.addView(pill("From ${fmtT(p.schedStart)}", false) {
+            TimePickerDialog(this, { _, hh, mm -> p.schedStart = hh * 60 + mm; st.save(p); render(false, true) }, p.schedStart / 60, p.schedStart % 60, true).show()
+        }, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dp(8) })
+        times.addView(pill("Until ${fmtT(p.schedEnd)}", false) {
+            TimePickerDialog(this, { _, hh, mm -> p.schedEnd = hh * 60 + mm; st.save(p); render(false, true) }, p.schedEnd / 60, p.schedEnd % 60, true).show()
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        add(times, 12)
+        val days = LinearLayout(this)
+        listOf("S" to 1, "M" to 2, "T" to 3, "W" to 4, "T" to 5, "F" to 6, "S" to 7).forEach { (l, d) ->
+            val on = d.toString() in p.schedDays
+            val wrap = LinearLayout(this).apply { gravity = Gravity.CENTER }
+            wrap.addView(tv(l, 14f, if (on) C.onAccent else C.ink, "sans-serif-medium").apply {
+                gravity = Gravity.CENTER; background = rr(if (on) C.accent else C.raised, 20)
+                pressable(); setOnClickListener { p.schedDays = if (on) p.schedDays - d.toString() else p.schedDays + d.toString(); st.save(p); render(false, true) }
+            }, LinearLayout.LayoutParams(dp(38), dp(38)))
+            days.addView(wrap, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        add(days, 12)
+
+        divider()
+        heading("BROWSER FILTERS", 18)
+        listSection("Blocked websites", "example.com", "Applies if a browser is in your Safe apps.", p.sites,
+            { it.removePrefix("https://").removePrefix("http://").removePrefix("www.").trimEnd('/') }) { p.sites = it; st.save(p) }
+        listSection("Blocked keywords", "word or phrase", "Blocks pages whose URL contains this text.", p.keywords, { it }) { p.keywords = it; st.save(p) }
+
+        divider()
+        switchRow("Mute notifications", "Hides notifications from non-safe apps while locked.", p.mute, 8) { p.mute = it; st.save(p) }
+
+        if (st.profiles().size > 1) add(pill("Delete profile", false) {
+            dlg().setTitle("Delete ${p.name}?").setPositiveButton("Delete") { _, _ ->
+                st.saveAll(st.profiles().filter { it.id != p.id }); if (st.active == p.id) st.active = st.profiles().first().id
+                editId = null; render()
+            }.setNegativeButton("Keep", null).show()
+        }, 26)
+    }
+
+    private fun listSection(title: String, hint: String, help: String, cur: Set<String>, norm: (String) -> String, save: (Set<String>) -> Unit) {
+        add(tv(title, 15f, font = "sans-serif-medium"), 14)
+        add(tv(help, 13f, C.mute), 2)
+        val et = EditText(this).apply {
+            this.hint = hint; setHintTextColor(C.mute); setTextColor(C.ink); setSingleLine(); inputType = InputType.TYPE_TEXT_VARIATION_URI
+            textSize = 15f; background = rr(C.raised, 16); setPadding(dp(16), dp(12), dp(16), dp(12))
+        }
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        row.addView(et, LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(pill("Add") {
+            val v = norm(et.text.toString().trim().lowercase())
+            if (v.isNotEmpty()) { save(cur + v); render(false, true) }
+        }, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dp(10) })
+        add(row, 10)
+        cur.sorted().forEach { s ->
+            val r = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(8), 0, dp(8)) }
+            r.addView(tv(s, 15f), LinearLayout.LayoutParams(0, -2, 1f))
+            r.addView(tv("Remove", 14f, C.accent).apply { setOnClickListener { save(cur - s); render(false, true) } })
+            add(r, 2)
+        }
     }
 }

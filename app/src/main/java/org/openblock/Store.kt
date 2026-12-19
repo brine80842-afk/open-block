@@ -1,6 +1,5 @@
 package org.openblock
 
-import android.app.usage.UsageStatsManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -13,20 +12,17 @@ import java.util.Locale
 
 data class Profile(
     val id: String, var name: String, var kind: String,
-    var apps: Set<String> = emptySet(), var sites: Set<String> = emptySet(), var keywords: Set<String> = emptySet(),
-    /** true = during a block only safe apps work; false = only the listed apps are blocked */
-    var lockAll: Boolean = true,
+    var sites: Set<String> = emptySet(), var keywords: Set<String> = emptySet(),
     var schedOn: Boolean = false, var schedStart: Int = 540, var schedEnd: Int = 1020,
     var schedDays: Set<String> = setOf("2", "3", "4", "5", "6"),
-    var limitMin: Int = 0, var launchLimit: Int = 0,
     var minutes: Int = 60, var cycleFocus: Int = 0, var cycleBreak: Int = 0,
     var mute: Boolean = true
 ) {
     fun toJson() = JSONObject().apply {
         put("id", id); put("name", name); put("kind", kind)
-        put("apps", JSONArray(apps.toList())); put("sites", JSONArray(sites.toList())); put("keywords", JSONArray(keywords.toList()))
-        put("lockAll", lockAll); put("schedOn", schedOn); put("schedStart", schedStart); put("schedEnd", schedEnd)
-        put("schedDays", JSONArray(schedDays.toList())); put("limitMin", limitMin); put("launchLimit", launchLimit)
+        put("sites", JSONArray(sites.toList())); put("keywords", JSONArray(keywords.toList()))
+        put("schedOn", schedOn); put("schedStart", schedStart); put("schedEnd", schedEnd)
+        put("schedDays", JSONArray(schedDays.toList()))
         put("minutes", minutes); put("cycleFocus", cycleFocus); put("cycleBreak", cycleBreak); put("mute", mute)
     }
 
@@ -37,14 +33,11 @@ data class Profile(
         }
         fun fromJson(o: JSONObject) = Profile(
             o.getString("id"), o.getString("name"), o.optString("kind", "custom"),
-            o.strs("apps", emptySet()), o.strs("sites", emptySet()), o.strs("keywords", emptySet()),
-            o.optBoolean("lockAll", true), o.optBoolean("schedOn"), o.optInt("schedStart", 540), o.optInt("schedEnd", 1020),
-            o.strs("schedDays", setOf("2", "3", "4", "5", "6")), o.optInt("limitMin"), o.optInt("launchLimit"),
+            o.strs("sites", emptySet()), o.strs("keywords", emptySet()),
+            o.optBoolean("schedOn"), o.optInt("schedStart", 540), o.optInt("schedEnd", 1020),
+            o.strs("schedDays", setOf("2", "3", "4", "5", "6")),
             o.optInt("minutes", 60), o.optInt("cycleFocus"), o.optInt("cycleBreak"), o.optBoolean("mute", true)
         )
-        val SOCIAL = setOf("com.instagram.android", "com.zhiliaoapp.musically", "com.google.android.youtube",
-            "com.snapchat.android", "com.twitter.android", "com.facebook.katana", "com.reddit.frontpage",
-            "com.netflix.mediaclient", "com.discord")
         val ALL_DAYS = setOf("1", "2", "3", "4", "5", "6", "7")
     }
 }
@@ -54,7 +47,14 @@ class Phase(val focus: Boolean, val leftMs: Long, val frac: Float)
 class Store(private val ctx: Context) {
     private val p = ctx.getSharedPreferences("openblock2", Context.MODE_PRIVATE)
     private var cache: List<Profile>? = null
-    private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, k -> if (k == "profiles") cache = null }
+    private var slotsCache: List<String>? = null
+    private var safeCache: Set<String>? = null
+    private val listener = SharedPreferences.OnSharedPreferenceChangeListener { _, k ->
+        when (k) {
+            "profiles" -> cache = null
+            "slots", "slotCount" -> { slotsCache = null; safeCache = null }
+        }
+    }
     init { p.registerOnSharedPreferenceChangeListener(listener) }
 
     // ---- settings ----
@@ -71,11 +71,11 @@ class Store(private val ctx: Context) {
 
     // ---- profiles ----
     private fun defaults() = listOf(
-        Profile("focus", "Deep focus", "focus", lockAll = true, minutes = 60),
-        Profile("study", "Study", "study", lockAll = true, apps = Profile.SOCIAL,
+        Profile("focus", "Deep focus", "focus", minutes = 60),
+        Profile("study", "Study", "study",
             sites = setOf("youtube.com", "reddit.com", "instagram.com", "tiktok.com", "x.com"),
             minutes = 120, cycleFocus = 25, cycleBreak = 5),
-        Profile("sleep", "Sleep", "sleep", lockAll = true, schedStart = 22 * 60, schedEnd = 7 * 60,
+        Profile("sleep", "Sleep", "sleep", schedStart = 22 * 60, schedEnd = 7 * 60,
             schedDays = Profile.ALL_DAYS, minutes = 480)
     )
 
@@ -93,23 +93,36 @@ class Store(private val ctx: Context) {
     // ---- home slots (safe apps) ----
     var slotCount: Int
         get() = p.getInt("slotCount", 5)
-        set(v) = p.edit().putInt("slotCount", v).apply()
+        set(v) {
+            slotsCache = null; safeCache = null
+            p.edit().putInt("slotCount", v).apply()
+        }
     fun slots(): List<String> {
+        slotsCache?.let { return it }
         val a = JSONArray(p.getString("slots", "[]"))
-        return List(slotCount) { if (it < a.length()) a.optString(it, "") else "" }
+        val res = List(slotCount) { if (it < a.length()) a.optString(it, "") else "" }
+        slotsCache = res
+        return res
     }
     fun setSlot(i: Int, pkg: String) {
         if (pkg.isNotEmpty() && isStrictPkg(pkg)) return
         val l = slots().toMutableList(); l[i] = pkg
+        slotsCache = l; safeCache = null
         p.edit().putString("slots", JSONArray(l).toString()).apply()
     }
     fun addSlot() { if (slotCount < 30) slotCount += 1 }
     fun removeSlot(i: Int) {
         if (slotCount <= 5) return
         val l = slots().toMutableList(); l.removeAt(i)
+        slotsCache = l; safeCache = null
         p.edit().putString("slots", JSONArray(l).toString()).putInt("slotCount", l.size).apply()
     }
-    fun safe(): Set<String> = slots().filter { it.isNotEmpty() && !isStrictPkg(it) }.toSet()
+    fun safe(): Set<String> {
+        safeCache?.let { return it }
+        val res = slots().filter { it.isNotEmpty() && !isStrictPkg(it) }.toSet()
+        safeCache = res
+        return res
+    }
 
     fun toggleSafeApp(pkg: String, allow: Boolean) {
         if (isStrictPkg(pkg)) return
@@ -121,6 +134,7 @@ class Store(private val ctx: Context) {
         }
         val newCount = maxOf(5, cur.size)
         val padded = List(newCount) { if (it < cur.size) cur[it] else "" }
+        slotsCache = padded; safeCache = null
         p.edit().putString("slots", JSONArray(padded).toString()).putInt("slotCount", newCount).apply()
     }
 
@@ -197,10 +211,6 @@ class Store(private val ctx: Context) {
         while (i < 365 && getI("focus_" + day(i)) > 0) { n++; i++ }
         return n
     }
-    private fun bumpLaunch(pkg: String): Int {
-        val k = "launch_" + day() + "_" + pkg
-        val n = getI(k) + 1; putI(k, n); return n
-    }
 
     // ---- blocking rules ----
     fun scheduleActive(pr: Profile): Boolean {
@@ -259,25 +269,12 @@ class Store(private val ctx: Context) {
         return pkg in safe()
     }
 
-    private fun limitExceeded(pkg: String, mins: Int): Boolean {
-        val usm = ctx.getSystemService(UsageStatsManager::class.java) ?: return false
-        val start = Calendar.getInstance().apply {
-            set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0)
-        }.timeInMillis
-        val s = usm.queryUsageStats(UsageStatsManager.INTERVAL_DAILY, start, System.currentTimeMillis()) ?: return false
-        return s.filter { it.packageName == pkg }.sumOf { it.totalTimeInForeground } >= mins * 60_000L
-    }
-
-    /** Why this app is blocked right now, or null if it can be used. [entered] counts a new open. */
-    fun blockReason(pkg: String, entered: Boolean): String? {
+    /** Why this app is blocked right now, or null if it can be used. */
+    fun blockReason(pkg: String, @Suppress("UNUSED_PARAMETER") entered: Boolean): String? {
         if (strict && sessionActive() && isStrictPkg(pkg)) return "Locked during your session"
         if (essential(pkg)) return null
-        for (pr in activeProfiles()) {
-            if (pr.lockAll) { if (pkg !in safe()) return pr.name } else if (pkg in pr.apps) return pr.name
-        }
-        val all = profiles()
-        for (pr in all) if (pkg in pr.apps && pr.limitMin > 0 && limitExceeded(pkg, pr.limitMin)) return "Daily time limit"
-        if (entered) for (pr in all) if (pkg in pr.apps && pr.launchLimit > 0 && bumpLaunch(pkg) > pr.launchLimit) return "Daily open limit"
+        val active = activeProfiles()
+        if (active.isNotEmpty() && pkg !in safe()) return active.first().name
         return null
     }
 
@@ -285,6 +282,6 @@ class Store(private val ctx: Context) {
         activeProfiles().any { pr -> (pr.sites + pr.keywords).any { url.contains(it) } }
 
     fun muted(pkg: String): Boolean = !essential(pkg) && activeProfiles().any { pr ->
-        pr.mute && (if (pr.lockAll) pkg !in safe() else pkg in pr.apps)
+        pr.mute && pkg !in safe()
     }
 }

@@ -3,7 +3,9 @@ package org.openblock
 import android.app.Activity
 import android.content.Intent
 import android.graphics.Typeface
+import android.graphics.drawable.Drawable
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -13,15 +15,24 @@ import android.widget.*
 
 /**
  * The focus screen. It stays up while a session runs: BlockService enforces it instantly
- * with an overlay and brings it forward whenever you leave, press Home, or open Recents.
+ * with an overlay and smoothly hands off to this screen whenever you leave, press Home, or open Recents.
  * When the timer ends or the parachute is pulled, it closes and your phone returns to normal.
  */
 class HomeActivity : Activity() {
+    companion object {
+        private val iconCache = HashMap<String, Drawable?>()
+        private val labelCache = HashMap<String, String>()
+    }
+
     private lateinit var st: Store
     private lateinit var root: LinearLayout
     private var dial: DialView? = null
-    private var wasLocked = false
+    private var wasLocked: Boolean? = null
+    private var renderedSlots: List<String>? = null
+    private var renderedDark: Boolean? = null
+    private var renderedChuteReady: Boolean? = null
     private var leavingIntentionally = false
+    private var lastToastMs = 0L
     private val h = Handler(Looper.getMainLooper())
     private val ticker = object : Runnable {
         override fun run() {
@@ -37,8 +48,19 @@ class HomeActivity : Activity() {
         }
     }
 
+    private fun disableTransitions() {
+        if (Build.VERSION.SDK_INT >= 34) {
+            overrideActivityTransition(OVERRIDE_TRANSITION_OPEN, 0, 0)
+            overrideActivityTransition(OVERRIDE_TRANSITION_CLOSE, 0, 0)
+        } else {
+            @Suppress("DEPRECATION")
+            overridePendingTransition(0, 0)
+        }
+    }
+
     override fun onCreate(b: Bundle?) {
         super.onCreate(b)
+        disableTransitions()
         st = Store(this); C.apply(st.dark); setupBars()
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(28)) }
         setContentView(ScrollView(this).apply { fitsSystemWindows = true; overScrollMode = View.OVER_SCROLL_NEVER; addView(root) })
@@ -46,31 +68,43 @@ class HomeActivity : Activity() {
 
     override fun onResume() {
         super.onResume()
+        disableTransitions()
         leavingIntentionally = false
         st.settle()
         if (!st.sessionActive()) {
+            BlockService.onHomePaused()
             BlockService.onSessionChanged()
             finish()
             return
         }
-        render()
+        renderIfNeeded()
+        BlockService.onHomeResumed()
     }
 
     override fun onNewIntent(i: Intent) {
         super.onNewIntent(i); setIntent(i)
+        disableTransitions()
         leavingIntentionally = false
-        i.getStringExtra("reason")?.let { toast("Blocked: $it") }
-        if (st.sessionActive()) render()
+        i.getStringExtra("reason")?.let { reason ->
+            val now = System.currentTimeMillis()
+            if (now - lastToastMs > 1500L) {
+                lastToastMs = now
+                toast("Blocked: $reason")
+            }
+        }
+        if (st.sessionActive()) renderIfNeeded()
     }
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (st.lockedNow() && !leavingIntentionally) {
+            BlockService.onHomePaused()
             BlockService.enforceNow()
         }
     }
 
     override fun onPause() {
+        BlockService.onHomePaused()
         h.removeCallbacks(ticker)
         super.onPause()
     }
@@ -87,10 +121,32 @@ class HomeActivity : Activity() {
         d.invalidate()
     }
 
+    private fun renderIfNeeded() {
+        val locked = st.lockedNow()
+        val slots = st.slots()
+        val dark = st.dark
+        val chuteReady = st.chuteReady()
+        if (dial != null && locked == wasLocked && slots == renderedSlots && dark == renderedDark && chuteReady == renderedChuteReady) {
+            h.removeCallbacks(ticker)
+            updateDial()
+            h.postDelayed(ticker, 1000)
+            return
+        }
+        if (dark != renderedDark) {
+            C.apply(dark)
+            setupBars()
+        }
+        render()
+    }
+
     private fun render() {
         h.removeCallbacks(ticker); root.removeAllViews(); dial = null
-        wasLocked = st.lockedNow()
-        val locked = wasLocked
+        val locked = st.lockedNow()
+        val slots = st.slots()
+        wasLocked = locked
+        renderedSlots = slots
+        renderedDark = st.dark
+        renderedChuteReady = st.chuteReady()
 
         val top = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
         top.addView(TextClock(this).apply {
@@ -123,7 +179,7 @@ class HomeActivity : Activity() {
             finish()
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(16) })
 
-        val safeList = st.slots().filter { it.isNotEmpty() && !st.isStrictPkg(it) }
+        val safeList = slots.filter { it.isNotEmpty() && !st.isStrictPkg(it) }
         root.addView(tv(
             if (locked) "Safe apps (${safeList.size})" else "Safe apps. Tap and hold to edit.",
             13f, C.mute
@@ -144,7 +200,7 @@ class HomeActivity : Activity() {
                 root.addView(grid)
             }
         } else {
-            st.slots().forEachIndexed { i, pkg ->
+            slots.forEachIndexed { i, pkg ->
                 grid.addView(slotView(i, pkg, cell, false), GridLayout.LayoutParams().apply { width = cell; height = cell + dp(20) })
             }
             if (st.slotCount < 30) {
@@ -163,6 +219,15 @@ class HomeActivity : Activity() {
         h.postDelayed(ticker, 1000)
     }
 
+    private fun appIcon(pkg: String): Drawable? =
+        iconCache.getOrPut(pkg) { try { packageManager.getApplicationIcon(pkg) } catch (_: Exception) { null } }
+
+    private fun appLabel(pkg: String): String =
+        labelCache.getOrPut(pkg) {
+            try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() }
+            catch (_: Exception) { pkg }
+        }
+
     private fun slotView(i: Int, pkg: String, cell: Int, locked: Boolean): View {
         val v = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL; pressable() }
         val size = (cell * 0.66f).toInt()
@@ -179,10 +244,8 @@ class HomeActivity : Activity() {
                 }
             }
         } else {
-            val icon = try { packageManager.getApplicationIcon(pkg) } catch (e: Exception) { null }
-            v.addView(ImageView(this).apply { setImageDrawable(icon) }, LinearLayout.LayoutParams(size, size))
-            val label = try { packageManager.getApplicationLabel(packageManager.getApplicationInfo(pkg, 0)).toString() } catch (e: Exception) { pkg }
-            v.addView(tv(label, 11f, C.mute).apply { maxLines = 1; gravity = Gravity.CENTER; ellipsize = android.text.TextUtils.TruncateAt.END },
+            v.addView(ImageView(this).apply { setImageDrawable(appIcon(pkg)) }, LinearLayout.LayoutParams(size, size))
+            v.addView(tv(appLabel(pkg), 11f, C.mute).apply { maxLines = 1; gravity = Gravity.CENTER; ellipsize = android.text.TextUtils.TruncateAt.END },
                 LinearLayout.LayoutParams(cell, -2))
             v.setOnClickListener {
                 val reason = st.blockReason(pkg, false)

@@ -1,0 +1,4 @@
+<resources>
+    <string name="app_name">OpenBlock</string>
+    <string name="svc_desc">Detects when a blocked app or website is opened and sends you back home during focus time.</string>
+</resources>

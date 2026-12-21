@@ -23,8 +23,9 @@ class BlockService : AccessibilityService() {
         @Volatile private var safeLaunchPkg: String? = null
         @Volatile private var safeLaunchUntil: Long = 0L
         @Volatile var homeResumed: Boolean = false
-        private const val POLL_MS = 200L
-        private const val HOME_LAUNCH_COOLDOWN_MS = 350L
+        fun isRunning() = instance != null
+        private const val POLL_MS = 120L
+        private const val HOME_LAUNCH_COOLDOWN_MS = 250L
         private const val BLOCK_COUNT_DEBOUNCE_MS = 800L
         private const val FADE_IN_MS = 80L
         private const val FADE_OUT_MS = 130L
@@ -62,7 +63,12 @@ class BlockService : AccessibilityService() {
         }
     }
 
-    private val store by lazy { Store(this) }
+    private var storeInst: Store? = null
+    private val store: Store get() {
+        val s = storeInst
+        if (s != null && s.accountId == Accounts.currentId(this)) return s
+        return Store(this).also { storeInst = it }
+    }
     private val mainHandler = Handler(Looper.getMainLooper())
     private val interp = DecelerateInterpolator()
     private var wm: WindowManager? = null
@@ -150,6 +156,7 @@ class BlockService : AccessibilityService() {
         } else {
             registerReceiver(screenReceiver, f)
         }
+        if (store.sessionActive()) GuardService.start(this)
         syncState()
     }
 
@@ -483,7 +490,8 @@ class BlockService : AccessibilityService() {
 
         if (!overlayAttached) {
             val flags = WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN or
-                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED
+                WindowManager.LayoutParams.FLAG_HARDWARE_ACCELERATED or
+                (if (store.keepAwake) WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON else 0)
             val params = WindowManager.LayoutParams(
                 WindowManager.LayoutParams.MATCH_PARENT,
                 WindowManager.LayoutParams.MATCH_PARENT,

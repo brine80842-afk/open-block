@@ -10,7 +10,9 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.widget.*
 
 /**
@@ -33,6 +35,8 @@ class HomeActivity : Activity() {
     private var renderedChuteReady: Boolean? = null
     private var leavingIntentionally = false
     private var lastToastMs = 0L
+    private var dimmed = false
+    private val dimRunnable = Runnable { dim() }
     private val h = Handler(Looper.getMainLooper())
     private val ticker = object : Runnable {
         override fun run() {
@@ -62,6 +66,7 @@ class HomeActivity : Activity() {
         super.onCreate(b)
         disableTransitions()
         st = Store(this); C.apply(st.dark); setupBars()
+        if (st.keepAwake) window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), dp(12), dp(20), dp(28)) }
         setContentView(ScrollView(this).apply { fitsSystemWindows = true; overScrollMode = View.OVER_SCROLL_NEVER; addView(root) })
     }
@@ -79,6 +84,7 @@ class HomeActivity : Activity() {
         }
         renderIfNeeded()
         BlockService.onHomeResumed()
+        armDim()
     }
 
     override fun onNewIntent(i: Intent) {
@@ -106,8 +112,29 @@ class HomeActivity : Activity() {
     override fun onPause() {
         BlockService.onHomePaused()
         h.removeCallbacks(ticker)
+        h.removeCallbacks(dimRunnable); undim()
         super.onPause()
     }
+
+    override fun onDestroy() {
+        h.removeCallbacks(ticker); h.removeCallbacks(dimRunnable)
+        if (st.lockedNow()) BlockService.enforceNow()
+        super.onDestroy()
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean { undim(); armDim(); return super.dispatchTouchEvent(ev) }
+
+    private fun dim() {
+        if (!st.dimIdle || !st.lockedNow()) return
+        dimmed = true
+        window.attributes = window.attributes.apply { screenBrightness = 0.02f }
+    }
+    private fun undim() {
+        if (!dimmed) return
+        dimmed = false
+        window.attributes = window.attributes.apply { screenBrightness = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE }
+    }
+    private fun armDim() { h.removeCallbacks(dimRunnable); if (st.dimIdle) h.postDelayed(dimRunnable, 20_000L) }
 
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() {

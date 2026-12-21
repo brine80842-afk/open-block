@@ -1,5 +1,6 @@
 package org.openblock
 
+import android.Manifest
 import android.app.Activity
 import android.app.AppOpsManager
 import android.app.TimePickerDialog
@@ -8,11 +9,16 @@ import android.app.usage.UsageStatsManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.graphics.Typeface
+import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.os.Process
+import android.os.SystemClock
 import android.provider.Settings
 import android.text.Editable
 import android.text.InputType
@@ -36,6 +42,8 @@ class MainActivity : Activity() {
     private var selD = 0
     private var selH = 0
     private var selM = 25
+    private var creating = false
+    private var lastMinToast = 0L
     private val h = Handler(Looper.getMainLooper())
     private val ticker = object : Runnable {
         override fun run() {
@@ -138,13 +146,21 @@ class MainActivity : Activity() {
         setContentView(root)
     }
 
-    override fun onResume() { super.onResume(); st.settle(); render(false, true) }
+    override fun onResume() {
+        super.onResume()
+        st = Store(this)
+        if (Accounts.unlockedId != null && SystemClock.elapsedRealtime() - Accounts.lastStop > 90_000L) Accounts.unlockedId = null
+        C.apply(st.dark); setupBars()
+        st.settle(); render(false, true)
+    }
+    override fun onStop() { Accounts.lastStop = SystemClock.elapsedRealtime(); super.onStop() }
     override fun onPause() { h.removeCallbacks(ticker); super.onPause() }
     @Deprecated("Deprecated in Java")
     override fun onBackPressed() { if (tab == 2 && editId != null) { editId = null; render() } else super.onBackPressed() }
 
     private fun render(anim: Boolean = true, keep: Boolean = false) {
         h.removeCallbacks(ticker)
+        if (!authed()) { showAuth(anim); return }
         val y = scroll.scrollY
         content.removeAllViews(); dial = null
         wasLocked = st.lockedNow()
@@ -173,6 +189,147 @@ class MainActivity : Activity() {
             col.setOnClickListener { if (tab != i) { tab = i; editId = null; render() } }
             nav.addView(col, LinearLayout.LayoutParams(0, -2, 1f))
         }
+    }
+
+    // ---------- Login / profiles ----------
+    private fun authed() = Accounts.hasAny(this) && !creating && Accounts.unlockedId == Accounts.currentId(this)
+
+    private fun field(hint: String, secret: Boolean) = EditText(this).apply {
+        this.hint = hint; setHintTextColor(C.mute); setTextColor(C.ink); setSingleLine(); textSize = 16f
+        inputType = if (secret) InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+        else InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_FLAG_CAP_WORDS
+        background = rr(C.raised, 16); setPadding(dp(18), dp(14), dp(18), dp(14))
+    }
+
+    private fun showAuth(anim: Boolean) {
+        h.removeCallbacks(ticker); content.removeAllViews(); nav.removeAllViews(); dial = null
+        content.setPadding(dp(24), dp(56), dp(24), dp(28))
+        val accs = Accounts.list(this)
+        if (accs.isEmpty() || creating) createScreen(accs.isEmpty()) else loginScreen(accs)
+        if (anim) {
+            content.alpha = 0f; content.translationY = dp(10).toFloat()
+            content.animate().alpha(1f).translationY(0f).setDuration(150).start()
+        }
+    }
+
+    private fun createScreen(first: Boolean) {
+        add(tv(if (first) "Create your profile" else "New profile", 28f, font = "sans-serif-medium"))
+        add(tv("Your settings, safe apps and stats live in this profile, on this phone only. Pick a name and a PIN you will remember (4+ characters).", 14f, C.mute), 6)
+        val name = field("Name", false); val pin = field("PIN", true); val pin2 = field("Repeat PIN", true)
+        add(name, 24); add(pin, 12); add(pin2, 12)
+        val err = add(tv("", 13f, C.chute), 10)
+        add(pill(if (first) "Create profile" else "Create and switch") {
+            if (pin.text.toString() != pin2.text.toString()) { err.text = "The PINs don't match"; return@pill }
+            val e = Accounts.create(this, name.text.toString(), pin.text.toString())
+            if (e != null) { err.text = e; return@pill }
+            creating = false
+            Accounts.unlockedId = Accounts.currentId(this)
+            st = Store(this); C.apply(st.dark); setupBars(); render()
+        }, 16)
+        if (!first) add(tv("Cancel", 14f, C.accent, "sans-serif-medium").apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12)); setOnClickListener { creating = false; render(false) }
+        }, 8)
+    }
+
+    private fun loginScreen(accs: List<Accounts.Acc>) {
+        val cur = Accounts.currentId(this)
+        add(tv("Welcome back", 28f, font = "sans-serif-medium"))
+        add(tv("Enter your PIN to open OpenBlock.", 14f, C.mute), 6)
+        if (accs.size > 1) {
+            val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
+            val row = LinearLayout(this)
+            accs.forEach { a ->
+                val sel = a.id == cur
+                row.addView(tv(a.name, 14f, if (sel) C.onAccent else C.ink, "sans-serif-medium").apply {
+                    setPadding(dp(16), dp(9), dp(16), dp(9)); background = rr(if (sel) C.accent else C.raised, 20)
+                    pressable()
+                    setOnClickListener {
+                        if (st.sessionActive()) toast("Can't switch profiles during a session")
+                        else { Accounts.setCurrent(this@MainActivity, a.id); st = Store(this@MainActivity); C.apply(st.dark); setupBars(); render(false) }
+                    }
+                }, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dp(8) })
+            }
+            hs.addView(row); add(hs, 20)
+        } else {
+            add(tv(accs.first().name, 18f, C.accent, "sans-serif-medium"), 20)
+        }
+        val pin = field("PIN", true)
+        add(pin, 14)
+        val msg = add(tv("", 13f, C.chute), 10)
+        fun tryUnlock() {
+            val left = Accounts.lockoutLeft(this, cur)
+            if (left > 0) { msg.text = "Too many tries. Wait ${left / 1000 + 1}s."; return }
+            if (Accounts.verify(this, cur, pin.text.toString())) { Accounts.unlockedId = cur; render() }
+            else {
+                val l2 = Accounts.lockoutLeft(this, cur)
+                msg.text = if (l2 > 0) "Too many tries. Wait ${l2 / 1000 + 1}s." else "Wrong PIN"
+                pin.setText("")
+            }
+        }
+        pin.setOnEditorActionListener { _, _, _ -> tryUnlock(); true }
+        add(pill("Unlock") { tryUnlock() }, 12)
+        if (!st.sessionActive()) add(tv("New profile", 14f, C.accent, "sans-serif-medium").apply {
+            gravity = Gravity.CENTER; setPadding(0, dp(12), 0, dp(12)); setOnClickListener { creating = true; render(false) }
+        }, 8)
+    }
+
+    private fun askPin(title: String, msg: String, two: Boolean, done: (String, String) -> Unit) {
+        val a = field(if (two) "Current PIN" else "PIN", true)
+        val b = field("New PIN", true)
+        val box = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(24), dp(8), dp(24), 0) }
+        box.addView(a); if (two) box.addView(b, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dp(10) })
+        dlg().setTitle(title).setMessage(msg).setView(box)
+            .setPositiveButton("OK") { _, _ -> done(a.text.toString(), b.text.toString()) }
+            .setNegativeButton("Cancel", null).show()
+    }
+
+    private fun accountRow(parent: LinearLayout, title: String, go: () -> Unit) {
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL; pressable(); setOnClickListener { go() } }
+        row.addView(tv(title, 15f, font = "sans-serif-medium"), LinearLayout.LayoutParams(0, -2, 1f))
+        row.addView(tv("›", 18f, C.accent, "sans-serif-medium"))
+        parent.addView(row)
+    }
+
+    private fun changePin() {
+        askPin("Change PIN", "Enter your current PIN and a new one (4+ characters).", true) { old, new ->
+            val e = Accounts.changePin(this, Accounts.currentId(this), old, new)
+            toast(e ?: "PIN changed")
+        }
+    }
+
+    private fun deleteAccount() {
+        if (st.sessionActive()) { toast("Not during a session"); return }
+        askPin("Delete this profile?", "This erases its settings, safe apps and stats. Enter your PIN to confirm.", false) { pin, _ ->
+            val e = Accounts.delete(this, Accounts.currentId(this), pin)
+            if (e != null) toast(e) else { Accounts.unlockedId = null; creating = false; st = Store(this); render() }
+        }
+    }
+
+    private fun batteryOk() = (getSystemService(Context.POWER_SERVICE) as PowerManager).isIgnoringBatteryOptimizations(packageName)
+    private fun requestBattery() {
+        try { startActivity(Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS, Uri.parse("package:$packageName"))) }
+        catch (_: Exception) { try { startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)) } catch (_: Exception) {} }
+    }
+    private fun askNotifPerm() {
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED)
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 7)
+    }
+
+    private fun setupBanner() {
+        when {
+            !accOn() -> banner("Blocking is off", "Turn on Accessibility so OpenBlock can lock your phone.", "Turn on") {
+                startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            }
+            !adminOn() -> banner("Uninstall protection is off", "Turn it on so OpenBlock can't be removed during a session.", "Turn on") { requestAdmin() }
+            !batteryOk() -> banner("Keep it running", "Allow unrestricted battery use so long locks aren't stopped by your phone.", "Allow") { requestBattery() }
+        }
+    }
+
+    private fun beginSession(p: Profile) {
+        askNotifPerm()
+        st.startSession(p)
+        startActivity(Intent(this, HomeActivity::class.java))
+        render(false)
     }
 
     // ---------- Focus ----------
@@ -237,9 +394,7 @@ class MainActivity : Activity() {
             return
         }
         add(tv("Focus", 28f, font = "sans-serif-medium"))
-        if (!accOn()) banner("Blocking is off", "Turn on Accessibility so OpenBlock can lock your phone.", "Turn on") {
-            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
-        }
+        setupBanner()
         val hs = HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false }
         val row = LinearLayout(this)
         st.profiles().forEach { pr ->
@@ -251,7 +406,9 @@ class MainActivity : Activity() {
         }
         hs.addView(row); add(hs, 12)
 
-        val m = p.minutes.coerceIn(1, 21600)
+        val minL = p.minLock
+        if (minL > 0) add(tv("Minimum lock: ${fmtMin(minL.toLong())}", 13f, C.mute), 8)
+        val m = maxOf(p.minutes, minL).coerceIn(1, 21600)
         selD = m / 1440; selH = (m % 1440) / 60; selM = m % 60
         val size = minOf(resources.displayMetrics.widthPixels - dp(72), dp(260))
         val cd = ConcentricDial(this).also { it.hours = selH; it.minutes = selM; it.days = selD; it.locked = selD >= 15 }
@@ -264,8 +421,14 @@ class MainActivity : Activity() {
         val wheel = DayWheelView(this)
         fun sync() {
             if (selD >= 15) { selH = 0; selM = 0 }
+            var t = selD * 1440 + selH * 60 + selM
+            if (minL in 1..21600 && t < minL) {
+                selD = minL / 1440; selH = (minL % 1440) / 60; selM = minL % 60; t = minL
+                wheel.days = selD
+                val nowMs = System.currentTimeMillis()
+                if (nowMs - lastMinToast > 1500) { lastMinToast = nowMs; toast("${p.name} locks for at least ${fmtMin(minL.toLong())}") }
+            }
             cd.hours = selH; cd.minutes = selM; cd.days = selD; cd.locked = selD >= 15; cd.invalidate()
-            val t = selD * 1440 + selH * 60 + selM
             p.minutes = maxOf(1, t); st.save(p)
             start.text = if (t == 0) "Pick a time" else "Lock for ${fmtMin(t.toLong())}"
             start.alpha = if (t == 0) 0.4f else 1f
@@ -278,7 +441,11 @@ class MainActivity : Activity() {
             when {
                 t == 0 -> toast("Pick at least 1 minute")
                 !accOn() -> toast("Turn on Accessibility first")
-                else -> { st.startSession(p); startActivity(Intent(this, HomeActivity::class.java)); render(false) }
+                t >= 240 -> dlg().setTitle("Lock for ${fmtMin(t.toLong())}?")
+                    .setMessage("Only safe apps and calls will work. You can end it early with your one parachute per day, or when the timer runs out.")
+                    .setPositiveButton("Lock it") { _, _ -> beginSession(p) }
+                    .setNegativeButton("Not now", null).show()
+                else -> beginSession(p)
             }
         }
         sync()
@@ -292,7 +459,7 @@ class MainActivity : Activity() {
     // ---------- Stats ----------
     private fun statsTab() {
         add(tv("Stats", 28f, font = "sans-serif-medium"))
-        add(tv("Today, on this phone. Nothing leaves it.", 14f, C.mute), 4)
+        add(tv("${Accounts.current(this)?.name ?: "You"} · today, on this phone. Nothing leaves it.", 14f, C.mute), 4)
         card(18) {
             val row = LinearLayout(this@MainActivity)
             fun stat(v: String, l: String) {
@@ -349,7 +516,21 @@ class MainActivity : Activity() {
     private fun settingsTab() {
         add(tv("Settings", 28f, font = "sans-serif-medium"))
 
-        heading("SAFE APPS", 20)
+        heading("ACCOUNT", 20)
+        card(8) {
+            addView(tv("Signed in as ${Accounts.current(this@MainActivity)?.name ?: "you"}", 16f, C.ink, "sans-serif-medium"))
+            addView(tv("Settings, safe apps and stats are saved to this profile, on this phone.", 12f, C.mute))
+            cardDivider(this)
+            accountRow(this, "Switch profile or log out") { Accounts.unlockedId = null; render(false) }
+            cardDivider(this)
+            accountRow(this, "Change PIN") { changePin() }
+            cardDivider(this)
+            accountRow(this, "Add another profile") { Accounts.unlockedId = null; creating = true; render(false) }
+            cardDivider(this)
+            accountRow(this, "Delete this profile") { deleteAccount() }
+        }
+
+        heading("SAFE APPS", 24)
         safeAppsCard(8)
 
         heading("PROFILES", 24)
@@ -391,6 +572,10 @@ class MainActivity : Activity() {
         add(chuteRow(st) { render(false, true) }, 8)
         card(10) {
             switchRow("Lock Settings & uninstaller", "Prevents changing permissions or removing apps during a session.", st.strict, 0, this) { st.strict = it }
+            cardDivider(this)
+            switchRow("Keep screen on", "The focus screen stays awake for the whole session.", st.keepAwake, 0, this) { st.keepAwake = it }
+            cardDivider(this)
+            switchRow("Dim when idle", "Drops to near-black after 20 seconds to save battery.", st.dimIdle, 0, this) { st.dimIdle = it }
         }
 
         heading("PERMISSIONS", 24)
@@ -402,6 +587,8 @@ class MainActivity : Activity() {
             perm("Usage access", "Needed for screen time stats", usageOn(), this) { startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS)) }
             cardDivider(this)
             perm("Notification access", "Mutes non-safe app notifications", notifOn(), this) { startActivity(Intent(Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS)) }
+            cardDivider(this)
+            perm("Background running", "Keeps long locks alive", batteryOk(), this) { requestBattery() }
         }
 
         heading("APPEARANCE", 24)
@@ -443,7 +630,16 @@ class MainActivity : Activity() {
         add(name)
         add(tv("All apps stay blocked except your Safe apps.", 13f, C.mute), 4)
 
-        heading("STUDY CYCLES", 22)
+        heading("MINIMUM LOCK", 22)
+        add(tv("The shortest this profile can lock your phone. Use 24 hours for a full-day lockdown.", 13f, C.mute), 4)
+        val steps = listOf(0, 60, 180, 360, 720, 1440, 2880, 4320)
+        val mi = steps.indexOfLast { it <= p.minLock }.coerceAtLeast(0)
+        stepper("Minimum", if (p.minLock == 0) "Off" else fmtMin(p.minLock.toLong()),
+            { p.minLock = steps[maxOf(0, mi - 1)]; st.save(p); render(false, true) },
+            { p.minLock = steps[minOf(steps.size - 1, mi + 1)]; if (p.minutes < p.minLock) p.minutes = p.minLock; st.save(p); render(false, true) })
+
+        divider()
+        heading("STUDY CYCLES", 18)
         add(tv("Alternate focus and break stretches. Set to Off for a continuous lock.", 13f, C.mute), 4)
         stepper("Focus stretch", if (p.cycleFocus == 0) "Off" else "${p.cycleFocus} min",
             { p.cycleFocus = maxOf(0, p.cycleFocus - 5); if (p.cycleFocus == 0) p.cycleBreak = 0; st.save(p); render(false, true) },

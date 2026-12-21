@@ -3,6 +3,8 @@ package org.openblock
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
+import android.os.SystemClock
+import android.provider.Settings
 import android.telecom.TelecomManager
 import org.json.JSONArray
 import org.json.JSONObject
@@ -16,14 +18,14 @@ data class Profile(
     var schedOn: Boolean = false, var schedStart: Int = 540, var schedEnd: Int = 1020,
     var schedDays: Set<String> = setOf("2", "3", "4", "5", "6"),
     var minutes: Int = 60, var cycleFocus: Int = 0, var cycleBreak: Int = 0,
-    var mute: Boolean = true
+    var mute: Boolean = true, var minLock: Int = 0
 ) {
     fun toJson() = JSONObject().apply {
         put("id", id); put("name", name); put("kind", kind)
         put("sites", JSONArray(sites.toList())); put("keywords", JSONArray(keywords.toList()))
         put("schedOn", schedOn); put("schedStart", schedStart); put("schedEnd", schedEnd)
         put("schedDays", JSONArray(schedDays.toList()))
-        put("minutes", minutes); put("cycleFocus", cycleFocus); put("cycleBreak", cycleBreak); put("mute", mute)
+        put("minutes", minutes); put("cycleFocus", cycleFocus); put("cycleBreak", cycleBreak); put("mute", mute); put("minLock", minLock)
     }
 
     companion object {
@@ -36,7 +38,7 @@ data class Profile(
             o.strs("sites", emptySet()), o.strs("keywords", emptySet()),
             o.optBoolean("schedOn"), o.optInt("schedStart", 540), o.optInt("schedEnd", 1020),
             o.strs("schedDays", setOf("2", "3", "4", "5", "6")),
-            o.optInt("minutes", 60), o.optInt("cycleFocus"), o.optInt("cycleBreak"), o.optBoolean("mute", true)
+            o.optInt("minutes", 60), o.optInt("cycleFocus"), o.optInt("cycleBreak"), o.optBoolean("mute", true), o.optInt("minLock")
         )
         val ALL_DAYS = setOf("1", "2", "3", "4", "5", "6", "7")
     }
@@ -45,7 +47,14 @@ data class Profile(
 class Phase(val focus: Boolean, val leftMs: Long, val frac: Float)
 
 class Store(private val ctx: Context) {
-    private val p = ctx.getSharedPreferences("openblock2", Context.MODE_PRIVATE)
+    val accountId: String = Accounts.currentId(ctx)
+    /** Per-profile data: settings, safe apps, stats. */
+    private val p = ctx.getSharedPreferences(Accounts.prefsName(accountId), Context.MODE_PRIVATE)
+    /** Device-wide state: the running session, the daily parachute and the trusted clock. */
+    private val dev = ctx.getSharedPreferences("ob_device", Context.MODE_PRIVATE)
+    private val bootCount by lazy {
+        try { Settings.Global.getInt(ctx.contentResolver, Settings.Global.BOOT_COUNT, -1) } catch (e: Exception) { -1 }
+    }
     private var cache: List<Profile>? = null
     private var slotsCache: List<String>? = null
     private var safeCache: Set<String>? = null
@@ -65,6 +74,14 @@ class Store(private val ctx: Context) {
     var strict: Boolean
         get() = p.getBoolean("strict", true)
         set(v) = p.edit().putBoolean("strict", v).apply()
+    /** Keep the screen on while the focus screen is showing during a session. */
+    var keepAwake: Boolean
+        get() = p.getBoolean("keepAwake", true)
+        set(v) = p.edit().putBoolean("keepAwake", v).apply()
+    /** Dim to near-black after 20 s without touch, to save battery on long locks. */
+    var dimIdle: Boolean
+        get() = p.getBoolean("dimIdle", true)
+        set(v) = p.edit().putBoolean("dimIdle", v).apply()
     var active: String
         get() = p.getString("active", "focus")!!
         set(v) = p.edit().putString("active", v).apply()
@@ -82,10 +99,15 @@ class Store(private val ctx: Context) {
     fun profiles(): List<Profile> {
         cache?.let { return it }
         val s = p.getString("profiles", null)
-        val list = if (s == null) defaults().also { saveAll(it) }
+        var list = if (s == null) defaults().also { saveAll(it) }
         else JSONArray(s).let { a -> (0 until a.length()).map { Profile.fromJson(a.getJSONObject(it)) } }
+        if (!p.getBoolean("lockdownSeeded", false)) {
+            p.edit().putBoolean("lockdownSeeded", true).apply()
+            if (list.none { it.id == "lockdown" }) { list = list + lockdown(); saveAll(list) }
+        }
         cache = list; return list
     }
+    private fun lockdown() = Profile("lockdown", "Lockdown", "lockdown", minutes = 1440, minLock = 1440)
     fun saveAll(l: List<Profile>) { cache = l; p.edit().putString("profiles", JSONArray(l.map { it.toJson() }).toString()).apply() }
     fun save(pr: Profile) = saveAll(profiles().map { if (it.id == pr.id) pr else it })
     fun cur(): Profile = profiles().find { it.id == active } ?: profiles().first()
@@ -140,23 +162,36 @@ class Store(private val ctx: Context) {
 
     // ---- session + parachute ----
     var sessionProfile: String
-        get() = p.getString("sProfile", "")!!
-        set(v) = p.edit().putString("sProfile", v).apply()
+        get() = dev.getString("sProfile", "")!!
+        set(v) = dev.edit().putString("sProfile", v).apply()
     var sessionStart: Long
-        get() = p.getLong("start", 0L)
-        set(v) = p.edit().putLong("start", v).apply()
+        get() = dev.getLong("start", 0L)
+        set(v) = dev.edit().putLong("start", v).apply()
     var sessionEnd: Long
-        get() = p.getLong("end", 0L)
-        set(v) = p.edit().putLong("end", v).apply()
+        get() = dev.getLong("end", 0L)
+        set(v) = dev.edit().putLong("end", v).apply()
     private var cf: Int
-        get() = p.getInt("cf", 0)
-        set(v) = p.edit().putInt("cf", v).apply()
+        get() = dev.getInt("cf", 0)
+        set(v) = dev.edit().putInt("cf", v).apply()
     private var cb: Int
-        get() = p.getInt("cb", 0)
-        set(v) = p.edit().putInt("cb", v).apply()
+        get() = dev.getInt("cb", 0)
+        set(v) = dev.edit().putInt("cb", v).apply()
+
+    /**
+     * Trusted time. Anchored to the system clock once per boot, then advanced by the monotonic clock,
+     * so changing the phone's date or time during a session can't shorten it.
+     */
+    fun now(): Long {
+        val el = SystemClock.elapsedRealtime()
+        val aBoot = dev.getInt("aBoot", -2); val aWall = dev.getLong("aWall", 0L); val aEl = dev.getLong("aEl", 0L)
+        if (aBoot == bootCount && aWall > 0 && el >= aEl) return aWall + (el - aEl)
+        val wall = System.currentTimeMillis()
+        dev.edit().putInt("aBoot", bootCount).putLong("aWall", wall).putLong("aEl", el).apply()
+        return wall
+    }
 
     private fun day(offset: Int = 0): String {
-        val c = Calendar.getInstance(); c.add(Calendar.DAY_OF_YEAR, -offset)
+        val c = Calendar.getInstance(); c.timeInMillis = now(); c.add(Calendar.DAY_OF_YEAR, -offset)
         return SimpleDateFormat("yyyyMMdd", Locale.US).format(c.time)
     }
     private fun getI(k: String) = p.getInt(k, 0)
@@ -164,36 +199,39 @@ class Store(private val ctx: Context) {
 
     fun startSession(pr: Profile) {
         settle()
-        val now = System.currentTimeMillis()
-        sessionProfile = pr.id; sessionStart = now; sessionEnd = now + pr.minutes * 60_000L
+        val t = now()
+        val mins = maxOf(pr.minutes, pr.minLock).coerceIn(1, 21600)
+        sessionProfile = pr.id; sessionStart = t; sessionEnd = t + mins * 60_000L
         cf = pr.cycleFocus; cb = pr.cycleBreak
+        GuardService.start(ctx)
         BlockService.onSessionChanged()
     }
-    fun sessionActive() = System.currentTimeMillis() < sessionEnd
+    fun sessionActive() = now() < sessionEnd
     fun phase(): Phase {
-        val now = System.currentTimeMillis()
+        val t = now()
         val total = maxOf(1L, sessionEnd - sessionStart)
-        val left = maxOf(0L, sessionEnd - now)
+        val left = maxOf(0L, sessionEnd - t)
         if (cf <= 0 || cb <= 0) return Phase(true, left, 1f - left.toFloat() / total)
         val f = cf * 60_000L; val b = cb * 60_000L
-        val pos = (now - sessionStart) % (f + b)
+        val pos = (t - sessionStart) % (f + b)
         return if (pos < f) Phase(true, minOf(f - pos, left), pos.toFloat() / f)
         else Phase(false, minOf(f + b - pos, left), (pos - f).toFloat() / b)
     }
     fun endSession() {
         if (sessionEnd == 0L) return
-        var ran = (minOf(System.currentTimeMillis(), sessionEnd) - sessionStart) / 60_000
+        var ran = (minOf(now(), sessionEnd) - sessionStart) / 60_000
         if (cf > 0 && cb > 0) ran = ran * cf / (cf + cb)
         putI("focus_" + day(), getI("focus_" + day()) + ran.toInt())
         sessionStart = 0; sessionEnd = 0
+        GuardService.stop(ctx)
         BlockService.onSessionChanged()
     }
-    fun settle() { if (sessionEnd != 0L && System.currentTimeMillis() >= sessionEnd) endSession() }
+    fun settle() { if (sessionEnd != 0L && now() >= sessionEnd) endSession() }
 
-    /** One parachute per day. Unused ones never carry over, so they can't stack. */
-    fun chuteReady() = p.getString("chuteDay", "") != day()
+    /** One parachute per day, shared by every profile on this phone. Unused ones never carry over. */
+    fun chuteReady() = dev.getString("chuteDay", "") != day()
     fun useChute() {
-        p.edit().putString("chuteDay", day()).apply()
+        dev.edit().putString("chuteDay", day()).apply()
         endSession()
     }
 
@@ -215,7 +253,7 @@ class Store(private val ctx: Context) {
     // ---- blocking rules ----
     fun scheduleActive(pr: Profile): Boolean {
         if (!pr.schedOn) return false
-        val c = Calendar.getInstance()
+        val c = Calendar.getInstance().apply { timeInMillis = now() }
         if (c.get(Calendar.DAY_OF_WEEK).toString() !in pr.schedDays) return false
         val m = c.get(Calendar.HOUR_OF_DAY) * 60 + c.get(Calendar.MINUTE)
         return if (pr.schedStart <= pr.schedEnd) m in pr.schedStart until pr.schedEnd else m >= pr.schedStart || m < pr.schedEnd
